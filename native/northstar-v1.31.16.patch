@@ -1,0 +1,887 @@
+diff --git a/launcher/primedev/client/rejectconnectionfixes.cpp b/launcher/primedev/client/rejectconnectionfixes.cpp
+index adfd772..b9979d7 100644
+--- a/launcher/primedev/client/rejectconnectionfixes.cpp
++++ b/launcher/primedev/client/rejectconnectionfixes.cpp
+@@ -1,3 +1,5 @@
++#include "masterserver/masterserver.h"
++
+ #include "engine/r2engine.h"
+ 
+ // this is called from  when our connection is rejected, this is the only case we're hooking this for
+@@ -11,6 +13,9 @@ static void h_COM_ExplainDisconnection(bool a1, const char* fmt, ...)
+ 	va_end(va);
+ 
+ 	// slightly hacky comparison, but patching the function that calls this for reject would be worse
++	if (g_pMasterServerManager && (!strncmp(fmt, "Connection rejected: ", 21) || strstr(buf, "timed out")))
++		g_pMasterServerManager->DiagnoseEastStarConnection();
++
+ 	if (!strncmp(fmt, "Connection rejected: ", 21))
+ 	{
+ 		// when COM_ExplainDisconnection is called from engine.dll + 19ff1c for connection rejected, it doesn't
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+index b9b5bb8..0fccbc0 100644
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -1,3 +1,5 @@
++#include "masterserver/masterserver.h"
++
+ #include "engine/hoststate.h"
+ #include "masterserver/masterserver.h"
+ #include "server/auth/serverauthentication.h"
+@@ -122,10 +124,14 @@ static void __fastcall h_CHostState__State_GameShutdown(CHostState* self)
+ {
+ 	spdlog::info("HostState: GameShutdown");
+ 
+-	g_pServerPresence->DestroyPresence();
++	if (!EastStarGameServer())
++		g_pServerPresence->DestroyPresence();
+ 
+ 	o_pCHostState__State_GameShutdown(self);
+ 
++	if (EastStarGameServer())
++		g_pServerPresence->DestroyPresence();
++
+ 	// run gamemode cleanup cfg now instead of when we start next map
+ 	if (sLastMode.length())
+ 	{
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index 9d46a26..ea2f78a 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -11,6 +11,7 @@
+ #include "util/version.h"
+ #include "server/auth/bansystem.h"
+ #include "dedicated/dedicated.h"
++#include "client/r2client.h"
+ 
+ #include "rapidjson/document.h"
+ #include "rapidjson/stringbuffer.h"
+@@ -19,6 +20,7 @@
+ 
+ #include <cstring>
+ #include <regex>
++#include <ctime>
+ 
+ using namespace std::chrono_literals;
+ 
+@@ -26,6 +28,10 @@ MasterServerManager* g_pMasterServerManager;
+ 
+ ConVar* Cvar_ns_masterserver_hostname;
+ ConVar* Cvar_ns_curl_log_enable;
++ConVar* Cvar_ns_eaststar_enabled;
++
++bool EastStarEnabled() { return Cvar_ns_eaststar_enabled && Cvar_ns_eaststar_enabled->GetBool(); }
++bool EastStarGameServer() { return EastStarEnabled() && IsDedicatedServer(); }
+ 
+ RemoteServerInfo::RemoteServerInfo(
+ 	const char* newId,
+@@ -59,13 +65,15 @@ RemoteServerInfo::RemoteServerInfo(
+ void SetCommonHttpClientOptions(CURL* curl)
+ {
+ 	curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+-	curl_easy_setopt(curl, CURLOPT_VERBOSE, Cvar_ns_curl_log_enable->GetBool());
++	curl_easy_setopt(curl, CURLOPT_VERBOSE, !EastStarEnabled() && Cvar_ns_curl_log_enable->GetBool());
++	if (EastStarEnabled())
++		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+ 	curl_easy_setopt(curl, CURLOPT_USERAGENT, &NSUserAgent);
+ 	// Timeout since the MS has fucky async functions without await, making curl hang due to a successful connection but no response for ~90
+ 	// seconds.
+ 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+ 	// curl_easy_setopt(curl, CURLOPT_STDERR, stdout);
+-	if (CommandLine()->FindParm("-msinsecure")) // TODO: this check doesn't seem to work
++	if (!EastStarEnabled() && CommandLine()->FindParm("-msinsecure")) // TODO: this check doesn't seem to work
+ 	{
+ 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+ 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+@@ -88,6 +96,8 @@ size_t CurlWriteToStringBufferCallback(char* contents, size_t size, size_t nmemb
+ 	return size * nmemb;
+ }
+ 
++#include "eaststar.inl"
++
+ void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, const char* originToken)
+ {
+ 	if (m_bOriginAuthWithMasterServerInProgress || g_pVanillaCompatibility->GetVanillaCompatibility())
+@@ -358,6 +368,8 @@ void MasterServerManager::RequestServerList()
+ 
+ void MasterServerManager::RequestMainMenuPromos()
+ {
++	if (EastStarEnabled())
++		return;
+ 	m_bHasMainMenuPromoData = false;
+ 
+ 	std::thread requestThread(
+@@ -598,7 +610,7 @@ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char*
+ 	requestThread.detach();
+ }
+ 
+-void MasterServerManager::AuthenticateWithServer(const char* uid, const char* playerToken, RemoteServerInfo server, const char* password)
++void MasterServerManager::AuthenticateWithServer(const char* uid, const char* playerToken, RemoteServerInfo server, const char* password, bool prepareEastStar)
+ {
+ 	// dont wait, just stop if we're trying to do 2 auth requests at once
+ 	if (m_bAuthenticatingWithGameServer || g_pVanillaCompatibility->GetVanillaCompatibility())
+@@ -607,6 +619,7 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 	m_bAuthenticatingWithGameServer = true;
+ 	m_bScriptAuthenticatingWithGameServer = true;
+ 	m_bSuccessfullyAuthenticatedWithGameServer = false;
++	m_bHasPendingConnectionInfo = false;
+ 	m_sAuthFailureReason = "Authentication Failed";
+ 
+ 	std::string uidStr(uid);
+@@ -615,7 +628,7 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 	std::string passwordStr(password);
+ 
+ 	std::thread requestThread(
+-		[this, uidStr, tokenStr, serverIdStr, passwordStr, server]()
++		[this, uidStr, tokenStr, serverIdStr, passwordStr, server, prepareEastStar]()
+ 		{
+ 			// esnure that any persistence saving is done, so we know masterserver has newest
+ 			while (m_bSavingPersistentData)
+@@ -623,7 +636,22 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 
+ 			spdlog::info("Attempting authentication with server of id \"{}\"", serverIdStr);
+ 
++			const bool eastStar = EastStarEnabled();
++			const std::string base = Cvar_ns_masterserver_hostname->GetString();
++			if (eastStar && !base.starts_with("https://"))
++			{
++				m_sAuthFailureReason = "EastStar requires an HTTPS master server.";
++				m_bAuthenticatingWithGameServer = false;
++				m_bScriptAuthenticatingWithGameServer = false;
++				return;
++			}
+ 			CURL* curl = curl_easy_init();
++			if (!curl)
++			{
++				m_bAuthenticatingWithGameServer = false;
++				m_bScriptAuthenticatingWithGameServer = false;
++				return;
++			}
+ 			SetCommonHttpClientOptions(curl);
+ 
+ 			std::string readBuffer;
+@@ -638,18 +666,36 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 					curl,
+ 					CURLOPT_URL,
+ 					fmt::format(
+-						"{}/client/auth_with_server?id={}&playerToken={}&server={}&password={}",
+-						Cvar_ns_masterserver_hostname->GetString(),
++						"{}/client/auth_with_server?id={}&playerToken={}&server={}&password={}{}",
++						base,
+ 						uidStr,
+ 						tokenStr,
+ 						serverIdStr,
+-						escapedPassword)
++						escapedPassword, eastStar && !prepareEastStar ? "&stage=check" : "")
+ 						.c_str());
+ 
+ 				curl_free(escapedPassword);
+ 			}
+ 
++			if (eastStar)
++				curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4500L);
+ 			CURLcode result = curl_easy_perform(curl);
++			if (eastStar && prepareEastStar)
++			{
++				const auto deadline = std::chrono::steady_clock::now() + 6s;
++				while (result == CURLE_OK && std::chrono::steady_clock::now() < deadline)
++				{
++					rapidjson_document reply;
++					reply.Parse(readBuffer.c_str());
++					if (!reply.IsObject() || !reply.HasMember("error") || !reply["error"].IsObject() ||
++						!reply["error"].HasMember("enum") || !reply["error"]["enum"].IsString() ||
++						std::string_view(reply["error"]["enum"].GetString()) != "SAVE_PENDING")
++						break;
++					std::this_thread::sleep_for(750ms);
++					readBuffer.clear();
++					result = curl_easy_perform(curl);
++				}
++			}
+ 			ScopeGuard cleanup(
+ 				[&]
+ 				{
+@@ -682,7 +728,7 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 				if (connectionInfoJson.HasMember("error"))
+ 				{
+ 					spdlog::error("Failed reading masterserver response: got fastify error response");
+-					spdlog::error(readBuffer);
++					if (!eastStar) spdlog::error("{}", readBuffer);
+ 
+ 					if (connectionInfoJson["error"].HasMember("msg"))
+ 						m_sAuthFailureReason = connectionInfoJson["error"]["msg"].GetString();
+@@ -694,7 +740,7 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 					return;
+ 				}
+ 
+-				if (!connectionInfoJson["success"].IsTrue())
++				if (!connectionInfoJson.HasMember("success") || !connectionInfoJson["success"].IsBool() || !connectionInfoJson["success"].GetBool())
+ 				{
+ 					spdlog::error("Authentication with masterserver failed: \"success\" is not true");
+ 					return;
+@@ -718,7 +764,12 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 					connectionInfoJson["authToken"].GetString(),
+ 					sizeof(m_pendingConnectionInfo.authToken) - 1);
+ 
+-				m_bHasPendingConnectionInfo = true;
++				if (eastStar && prepareEastStar &&
++					(!connectionInfoJson.HasMember("prepare") ||
++                     !AwaitEastStarPreparation(base, uidStr, tokenStr, m_pendingConnectionInfo, connectionInfoJson["prepare"], m_sAuthFailureReason)))
++					return;
++
++				m_bHasPendingConnectionInfo = !eastStar || prepareEastStar;
+ 				m_bSuccessfullyAuthenticatedWithGameServer = true;
+ 
+ 				m_currentServer = server;
+@@ -736,8 +787,20 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 	requestThread.detach();
+ }
+ 
+-void MasterServerManager::WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize)
++void MasterServerManager::WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize,
++	const std::string& session, uint64_t sequence, bool finalSave)
+ {
++	if (EastStarEnabled())
++	{
++		if (EastStarGameServer() && sequence)
++		{
++			if (SaveToEastStarOutbox(EastStarBoot(), playerId, session, sequence, finalSave, pdata, pdataSize))
++				eastStarOutboxPending = true;
++			else
++				spdlog::error("EastStar could not keep the pending player save on disk.");
++		}
++		return;
++	}
+ 	// still call this if we don't have a server id, since lobbies that aren't port forwarded need to be able to call it
+ 	m_bSavingPersistentData = true;
+ 	if (!pdataSize)
+@@ -794,6 +857,48 @@ void MasterServerManager::WritePlayerPersistentData(const char* playerId, const
+ 	requestThread.detach();
+ }
+ 
++void MasterServerManager::ActivateEastStarPlayer(std::string session)
++{
++	if (!EastStarGameServer() || !IsHex(session, 31))
++		return;
++	const std::string base = Cvar_ns_masterserver_hostname->GetString();
++	const std::string boot = EastStarBoot();
++	std::thread([base, boot, session]
++	{
++		for (int attempt = 0; attempt < 4; ++attempt)
++		{
++			const auto response = EastStarRequest(fmt::format("{}/server/activate?token={}", base, session), "POST", boot);
++			if (response.status == 200 || (response.status >= 400 && response.status < 500 && response.status != 429))
++				return;
++			std::this_thread::sleep_for(500ms * (attempt + 1));
++		}
++		spdlog::warn("EastStar could not confirm a player session after connecting.");
++	}).detach();
++}
++
++void MasterServerManager::DiagnoseEastStarConnection()
++{
++	if (!EastStarEnabled() || !IsHex(m_eastStarConnectTicket, 31) || !m_sOwnClientAuthToken[0] || !g_pLocalPlayerUserID)
++		return;
++	const std::string ticket = m_eastStarConnectTicket;
++	if (m_eastStarDiagnosedTicket == ticket)
++		return;
++	m_eastStarDiagnosedTicket = ticket;
++	const std::string base = Cvar_ns_masterserver_hostname->GetString();
++	const std::string uid = g_pLocalPlayerUserID;
++	const std::string playerToken = m_sOwnClientAuthToken;
++	std::thread([base, uid, playerToken, ticket]
++	{
++		const auto response = EastStarRequest(fmt::format("{}/client/join_status?id={}&ticket={}", base, uid, ticket), "POST", {}, playerToken);
++		rapidjson_document body;
++		body.Parse(response.body.c_str());
++		if (response.status == 200 && body.IsObject() && body.HasMember("state") && body["state"].IsString())
++			spdlog::info("EastStar connection check: join state {}.", body["state"].GetString());
++		else
++			spdlog::info("EastStar could not confirm the last join.");
++	}).detach();
++}
++
+ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
+ {
+ 	rapidjson_document obj;
+@@ -823,6 +928,49 @@ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
+ 		}
+ 		std::string token = obj["token"].GetString();
+ 
++		if (EastStarGameServer())
++		{
++			const auto time = std::time(nullptr);
++			if (!IsHex(token, 31) || !obj.HasMember("expires") || !obj["expires"].IsInt64() ||
++				obj["expires"].GetInt64() <= time || obj["expires"].GetInt64() > time + 60 ||
++				!obj.HasMember("uid") || !obj["uid"].IsUint64())
++				return;
++
++			const auto expires = static_cast<time_t>(obj["expires"].GetInt64());
++			{
++				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
++				std::erase_if(eastStarJoinsInFlight, [time](const auto& entry) { return entry.second <= time; });
++				if (eastStarJoinsInFlight.size() >= 32 || !eastStarJoinsInFlight.emplace(token, expires).second)
++					return;
++			}
++
++			const auto uid = obj["uid"].GetUint64();
++			const std::string username = obj.HasMember("username") && obj["username"].IsString() ? obj["username"].GetString() : "";
++			const std::string base = Cvar_ns_masterserver_hostname->GetString();
++			const std::string boot = EastStarBoot();
++			const std::string url = fmt::format("{}/server/connect?token={}", base, token);
++			if (!g_pBanSystem->IsUIDAllowed(uid))
++			{
++				EastStarRequest(url + "&reject=Banned", "POST", boot);
++				return;
++			}
++
++			const auto stored = EastStarRequest(url, "GET", boot);
++			if (stored.status != 200 || stored.body.empty() || stored.body.size() > PERSISTENCE_MAX_SIZE)
++			{
++				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
++				eastStarJoinsInFlight.erase(token);
++				return;
++			}
++			g_pServerAuthentication->AddRemotePlayer(token, uid, username, stored.body, expires);
++			if (EastStarRequest(url + "&reject=", "POST", boot).status != 200)
++			{
++				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
++				eastStarJoinsInFlight.erase(token);
++			}
++			return;
++		}
++
+ 		if (!m_handledServerConnections.contains(token))
+ 			m_handledServerConnections.insert(token);
+ 		else
+@@ -992,6 +1140,7 @@ void ConCommand_ns_fetchservers(const CCommand& args)
+ MasterServerManager::MasterServerManager()
+ 	: m_pendingConnectionInfo {}
+ 	, m_sOwnServerId {""}
++	, m_sOwnServerAuthToken {""}
+ 	, m_sOwnClientAuthToken {""}
+ {
+ }
+@@ -1001,6 +1150,7 @@ ON_DLL_LOAD_RELIESON("engine.dll", MasterServer, (ConCommand, ServerPresence), (
+ 	g_pMasterServerManager = new MasterServerManager;
+ 
+ 	Cvar_ns_masterserver_hostname = new ConVar("ns_masterserver_hostname", "127.0.0.1", FCVAR_NONE, "");
++	Cvar_ns_eaststar_enabled = new ConVar("ns_eaststar_enabled", "0", FCVAR_NONE, "Use the EastStar master server protocol");
+ 	Cvar_ns_curl_log_enable = new ConVar("ns_curl_log_enable", "0", FCVAR_NONE, "Whether curl should log to the console");
+ 
+ 	RegisterConCommand("ns_fetchservers", ConCommand_ns_fetchservers, "Fetch all servers from the masterserver", FCVAR_CLIENTDLL);
+@@ -1013,10 +1163,20 @@ void MasterServerPresenceReporter::CreatePresence(const ServerPresence* pServerP
+ {
+ 	NOTE_UNUSED(pServerPresence);
+ 	m_nNumRegistrationAttempts = 0;
++	if (EastStarGameServer())
++	{
++		std::lock_guard<std::mutex> guard(eastStarRunMutex);
++		eastStarSigningKey.clear();
++		eastStarBootId = EastStarRandomId();
++		eastStarOutboxPending = true;
++	}
+ }
+ 
+ void MasterServerPresenceReporter::ReportPresence(const ServerPresence* pServerPresence)
+ {
++	if (EastStarEnabled() && (!EastStarGameServer() || !IsHex(EastStarBoot(), 32) || pServerPresence->m_iPort == 0 || pServerPresence->m_iMaxPlayers == 0))
++		return;
++
+ 	// make a copy of presence for multithreading purposes
+ 	ServerPresence threadedPresence(pServerPresence);
+ 
+@@ -1045,7 +1205,7 @@ void MasterServerPresenceReporter::ReportPresence(const ServerPresence* pServerP
+ 	else
+ 	{
+ 		// If we're not running any InternalUpdateServer() attempt in the background.
+-		if (!updateServerFuture.valid())
++		if (!EastStarEnabled() && !updateServerFuture.valid())
+ 		{
+ 			// Launch an attempt to update the local server on the master server.
+ 			InternalUpdateServer(pServerPresence);
+@@ -1056,6 +1216,27 @@ void MasterServerPresenceReporter::ReportPresence(const ServerPresence* pServerP
+ void MasterServerPresenceReporter::DestroyPresence(const ServerPresence* pServerPresence)
+ {
+ 	NOTE_UNUSED(pServerPresence);
++	if (EastStarGameServer())
++	{
++		if (addServerFuture.valid())
++		{
++			addServerFuture.wait();
++			RunFrame(0, pServerPresence);
++		}
++		const std::string base = Cvar_ns_masterserver_hostname->GetString();
++		if (eastStarOutboxTask.valid())
++			eastStarOutboxTask.get();
++		const bool saved = FlushEastStarOutbox(base);
++		if (*g_pMasterServerManager->m_sOwnServerId && saved)
++			EastStarRequest(base + "/server/remove_server", "DELETE", EastStarBoot());
++		else if (!saved)
++			spdlog::warn("EastStar retained pending saves for the next server start.");
++		*g_pMasterServerManager->m_sOwnServerId = 0;
++		*g_pMasterServerManager->m_sOwnServerAuthToken = 0;
++		std::lock_guard<std::mutex> guard(eastStarRunMutex);
++		eastStarSigningKey.clear();
++		return;
++	}
+ 	// Don't call this if we don't have a server id.
+ 	if (!*g_pMasterServerManager->m_sOwnServerId)
+ 	{
+@@ -1091,6 +1272,9 @@ void MasterServerPresenceReporter::RunFrame(double flCurrentTime, const ServerPr
+ {
+ 	NOTE_UNUSED(flCurrentTime);
+ 	NOTE_UNUSED(pServerPresence);
++	if (EastStarGameServer() && *g_pMasterServerManager->m_sOwnServerId && !addServerFuture.valid())
++		ServiceEastStarOutbox(Cvar_ns_masterserver_hostname->GetString());
++
+ 	// Check if we're already running an InternalAddServer() call in the background.
+ 	// If so, grab the result if it's ready.
+ 	if (addServerFuture.valid())
+@@ -1121,6 +1305,11 @@ void MasterServerPresenceReporter::RunFrame(double flCurrentTime, const ServerPr
+ 				sizeof(g_pMasterServerManager->m_sOwnServerAuthToken),
+ 				resultData.serverAuthToken.value().c_str(),
+ 				sizeof(g_pMasterServerManager->m_sOwnServerAuthToken) - 1);
++			if (EastStarGameServer())
++			{
++				std::lock_guard<std::mutex> guard(eastStarRunMutex);
++				eastStarSigningKey = resultData.serverAuthToken.value();
++			}
+ 			break;
+ 		case MasterServerReportPresenceResult::FailedNoRetry:
+ 		case MasterServerReportPresenceResult::FailedNoConnect:
+@@ -1194,7 +1383,7 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
+ 
+ 	addServerFuture = std::async(
+ 		std::launch::async,
+-		[threadedPresence, modInfo, hostname, pServerPresence]
++		[threadedPresence, modInfo, hostname, eastStar = EastStarGameServer(), boot = EastStarBoot()]
+ 		{
+ 			CURL* curl = curl_easy_init();
+ 			SetCommonHttpClientOptions(curl);
+@@ -1224,8 +1413,14 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
+ 
+ 			// don't log errors if we wouldn't actually show up in the server list anyway (stop tickets)
+ 			// except for dedis, for which this error logging is actually pretty important
+-			bool shouldLogError = IsDedicatedServer() || (!strstr(pServerPresence->m_MapName, "mp_lobby") &&
+-														  strstr(pServerPresence->m_PlaylistName, "private_match"));
++			bool shouldLogError = IsDedicatedServer() || (!strstr(threadedPresence.m_MapName, "mp_lobby") &&
++														  strstr(threadedPresence.m_PlaylistName, "private_match"));
++
++			EastStarHeaders eastStarHeaders;
++			if (eastStar && (!hostname.starts_with("https://") || !eastStarHeaders.Server(curl, boot)))
++				return ReturnCleanup(MasterServerReportPresenceResult::FailedNoRetry);
++			if (eastStar && !FlushEastStarOutbox(hostname))
++				return ReturnCleanup(MasterServerReportPresenceResult::Failed);
+ 
+ 			curl_mime_data(part, modInfo.c_str(), modInfo.size());
+ 			curl_mime_name(part, "modinfo");
+@@ -1349,7 +1544,7 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
+ 			{
+ 				if (shouldLogError)
+ 					spdlog::error("Failed adding self to server list: error {}", curl_easy_strerror(result));
+-				return ReturnCleanup(MasterServerReportPresenceResult::FailedNoConnect);
++				return ReturnCleanup(eastStar ? MasterServerReportPresenceResult::Failed : MasterServerReportPresenceResult::FailedNoConnect);
+ 			}
+ 		});
+ }
+diff --git a/launcher/primedev/masterserver/masterserver.h b/launcher/primedev/masterserver/masterserver.h
+index b392123..5ee6390 100644
+--- a/launcher/primedev/masterserver/masterserver.h
++++ b/launcher/primedev/masterserver/masterserver.h
+@@ -6,10 +6,16 @@
+ #include <string>
+ #include <cstring>
+ #include <future>
++#include <atomic>
++#include <ctime>
+ #include <unordered_set>
+ 
+ extern ConVar* Cvar_ns_masterserver_hostname;
+ extern ConVar* Cvar_ns_curl_log_enable;
++extern ConVar* Cvar_ns_eaststar_enabled;
++bool EastStarEnabled();
++bool EastStarGameServer();
++std::string EastStarSigningKey();
+ 
+ struct RemoteModInfo
+ {
+@@ -84,7 +90,7 @@ class MasterServerManager
+ {
+ private:
+ 	bool m_bRequestingServerList = false;
+-	bool m_bAuthenticatingWithGameServer = false;
++	std::atomic_bool m_bAuthenticatingWithGameServer = false;
+ 
+ public:
+ 	char m_sOwnServerId[33];
+@@ -100,13 +106,13 @@ public:
+ 	std::string m_sOriginAuthWithMasterServerErrorCode = "";
+ 	std::string m_sOriginAuthWithMasterServerErrorMessage = "";
+ 
+-	bool m_bSavingPersistentData = false;
++	std::atomic_bool m_bSavingPersistentData = false;
+ 
+ 	bool m_bScriptRequestingServerList = false;
+ 	bool m_bSuccessfullyConnected = true;
+ 
+ 	bool m_bNewgameAfterSelfAuth = false;
+-	bool m_bScriptAuthenticatingWithGameServer = false;
++	std::atomic_bool m_bScriptAuthenticatingWithGameServer = false;
+ 	bool m_bSuccessfullyAuthenticatedWithGameServer = false;
+ 	std::string m_sAuthFailureReason {};
+ 
+@@ -120,6 +126,8 @@ public:
+ 
+ 	std::optional<RemoteServerInfo> m_currentServer;
+ 	std::string m_sCurrentServerPassword;
++	std::string m_eastStarDiagnosedTicket;
++	std::string m_eastStarConnectTicket;
+ 
+ 	std::unordered_set<std::string> m_handledServerConnections;
+ 
+@@ -131,8 +139,11 @@ public:
+ 	void RequestMainMenuPromos();
+ 	void AuthenticateOriginWithMasterServer(const char* uid, const char* originToken);
+ 	void AuthenticateWithOwnServer(const char* uid, const char* playerToken);
+-	void AuthenticateWithServer(const char* uid, const char* playerToken, RemoteServerInfo server, const char* password);
+-	void WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize);
++	void AuthenticateWithServer(const char* uid, const char* playerToken, RemoteServerInfo server, const char* password, bool prepareEastStar = false);
++	void WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize,
++		const std::string& session = {}, uint64_t sequence = 0, bool finalSave = false);
++	void ActivateEastStarPlayer(std::string session);
++	void DiagnoseEastStarConnection();
+ 	void ProcessConnectionlessPacketSigreq1(std::string req);
+ };
+ 
+diff --git a/launcher/primedev/scripts/client/scriptserverbrowser.cpp b/launcher/primedev/scripts/client/scriptserverbrowser.cpp
+index 6f86f9d..bf9343b 100644
+--- a/launcher/primedev/scripts/client/scriptserverbrowser.cpp
++++ b/launcher/primedev/scripts/client/scriptserverbrowser.cpp
+@@ -72,6 +72,16 @@ ADD_SQFUNC("void", NSTryAuthWithServer, "int serverIndex, string password = ''",
+ 	return SQRESULT_NULL;
+ }
+ 
++ADD_SQFUNC("void", NSPrepareEastStarConnection, "", "", ScriptContext::UI)
++{
++	NOTE_UNUSED(sqvm);
++	auto* manager = g_pMasterServerManager;
++	if (EastStarEnabled() && manager->m_currentServer)
++		manager->AuthenticateWithServer(g_pLocalPlayerUserID, manager->m_sOwnClientAuthToken,
++			*manager->m_currentServer, manager->m_sCurrentServerPassword.c_str(), true);
++	return SQRESULT_NULL;
++}
++
+ ADD_SQFUNC("bool", NSIsAuthenticatingWithServer, "", "", ScriptContext::UI)
+ {
+ 	g_pSquirrel[context]->pushbool(sqvm, g_pMasterServerManager->m_bScriptAuthenticatingWithGameServer);
+@@ -94,6 +104,7 @@ ADD_SQFUNC("void", NSConnectToAuthedServer, "", "", ScriptContext::UI)
+ 	}
+ 
+ 	RemoteServerConnectionInfo& info = g_pMasterServerManager->m_pendingConnectionInfo;
++	if (EastStarEnabled()) g_pMasterServerManager->m_eastStarConnectTicket = info.authToken;
+ 
+ 	// set auth token, then try to connect
+ 	// i'm honestly not entirely sure how silentconnect works regarding ports and encryption so using connect for now
+diff --git a/launcher/primedev/server/auth/serverauthentication.cpp b/launcher/primedev/server/auth/serverauthentication.cpp
+index 613ad72..fd45376 100644
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -23,7 +23,7 @@
+ ServerAuthenticationManager* g_pServerAuthentication;
+ CBaseServer__RejectConnectionType CBaseServer__RejectConnection;
+ 
+-void ServerAuthenticationManager::AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata)
++void ServerAuthenticationManager::AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires)
+ {
+ 	std::string uidS = std::to_string(uid);
+ 
+@@ -35,7 +35,28 @@ void ServerAuthenticationManager::AddRemotePlayer(std::string token, uint64_t ui
+ 	memcpy(newAuthData.pdata, pdata.c_str(), newAuthData.pdataSize);
+ 
+ 	std::lock_guard<std::mutex> guard(m_AuthDataMutex);
+-	m_RemoteAuthenticationData[token] = newAuthData;
++	newAuthData.expires = expires;
++	if (expires)
++	{
++		const auto time = std::time(nullptr);
++		for (auto it = m_RemoteAuthenticationData.begin(); it != m_RemoteAuthenticationData.end();)
++		{
++			if (it->second.expires && it->second.expires <= time)
++			{
++				delete[] it->second.pdata;
++				it = m_RemoteAuthenticationData.erase(it);
++			}
++			else ++it;
++		}
++	}
++	auto& entry = m_RemoteAuthenticationData[token];
++	if (entry.consumed)
++	{
++		delete[] newAuthData.pdata;
++		return;
++	}
++	delete[] entry.pdata;
++	entry = newAuthData;
+ }
+ 
+ void ServerAuthenticationManager::AddPlayer(CBaseClient* pPlayer, const char* pToken)
+@@ -50,9 +71,18 @@ void ServerAuthenticationManager::AddPlayer(CBaseClient* pPlayer, const char* pT
+ 		return;
+ 	}
+ 
++	std::lock_guard<std::mutex> lock(m_AuthDataMutex);
+ 	auto remoteAuthData = m_RemoteAuthenticationData.find(pToken);
+ 	if (remoteAuthData != m_RemoteAuthenticationData.end())
++	{
+ 		additionalData.pdataSize = remoteAuthData->second.pdataSize;
++		if (EastStarGameServer() && remoteAuthData->second.expires)
++		{
++			remoteAuthData->second.consumed = true;
++			additionalData.eastStarSession = pToken;
++			g_pMasterServerManager->ActivateEastStarPlayer(additionalData.eastStarSession);
++		}
++	}
+ 	else
+ 		additionalData.pdataSize = PERSISTENCE_MAX_SIZE;
+ 
+@@ -113,7 +143,7 @@ bool ServerAuthenticationManager::CheckAuthentication(CBaseClient* pPlayer, uint
+ 
+ 	// check whether this player's authentication is valid but don't actually write anything to the player, we'll do that later
+ 	// if we don't need auth this is valid
+-	if (Cvar_ns_auth_allow_insecure->GetBool())
++	if (!EastStarGameServer() && Cvar_ns_auth_allow_insecure->GetBool())
+ 		return true;
+ 
+ 	// local server that doesn't need auth (probably sp) and local player
+@@ -126,7 +156,8 @@ bool ServerAuthenticationManager::CheckAuthentication(CBaseClient* pPlayer, uint
+ 
+ 	std::lock_guard<std::mutex> guard(m_AuthDataMutex);
+ 	auto authData = m_RemoteAuthenticationData.find(pAuthToken);
+-	if (authData != m_RemoteAuthenticationData.end() && !strcmp(sUid.c_str(), authData->second.uid))
++	if (authData != m_RemoteAuthenticationData.end() && !strcmp(sUid.c_str(), authData->second.uid) &&
++		(!EastStarGameServer() || (authData->second.expires > std::time(nullptr) && !authData->second.consumed)))
+ 		return true;
+ 
+ 	return false;
+@@ -182,14 +213,13 @@ bool ServerAuthenticationManager::RemovePlayerAuthData(CBaseClient* pPlayer)
+ 		return false;
+ 
+ 	// we don't have our auth token at this point, so lookup authdata by uid
++	std::lock_guard<std::mutex> guard(m_AuthDataMutex);
+ 	for (auto& auth : m_RemoteAuthenticationData)
+ 	{
+ 		if (!strcmp(pPlayer->m_UID, auth.second.uid))
+ 		{
+ 			// pretty sure this is fine, since we don't iterate after the erase
+ 			// i think if we iterated after it'd be undefined behaviour tho
+-			std::lock_guard<std::mutex> guard(m_AuthDataMutex);
+-
+ 			delete[] auth.second.pdata;
+ 			m_RemoteAuthenticationData.erase(auth.first);
+ 			return true;
+@@ -199,12 +229,16 @@ bool ServerAuthenticationManager::RemovePlayerAuthData(CBaseClient* pPlayer)
+ 	return false;
+ }
+ 
+-void ServerAuthenticationManager::WritePersistentData(CBaseClient* pPlayer)
++void ServerAuthenticationManager::WritePersistentData(CBaseClient* pPlayer, bool finalSave)
+ {
+ 	if (pPlayer->m_iPersistenceReady == ePersistenceReady::READY_REMOTE)
+ 	{
+-		g_pMasterServerManager->WritePlayerPersistentData(
+-			pPlayer->m_UID, (const char*)pPlayer->m_PersistenceBuffer, m_PlayerAuthenticationData[pPlayer].pdataSize);
++		const auto entry = m_PlayerAuthenticationData.find(pPlayer);
++		if (entry == m_PlayerAuthenticationData.end())
++			return;
++		auto& player = entry->second;
++		g_pMasterServerManager->WritePlayerPersistentData(pPlayer->m_UID, (const char*)pPlayer->m_PersistenceBuffer,
++			player.pdataSize, player.eastStarSession, ++player.eastStarSaveSequence, finalSave);
+ 	}
+ 	else if (Cvar_ns_auth_allow_insecure_write->GetBool())
+ 	{
+@@ -341,8 +375,9 @@ static void h_CBaseClient__Disconnect(CBaseClient* self, uint32_t unknownButAlwa
+ 		spdlog::info("Player {} disconnected: \"{}\"", self->m_Name, buf);
+ 
+ 		// dcing, write persistent data
+-		if (g_pServerAuthentication->m_PlayerAuthenticationData[self].needPersistenceWriteOnLeave)
+-			g_pServerAuthentication->WritePersistentData(self);
++		const auto entry = g_pServerAuthentication->m_PlayerAuthenticationData.find(self);
++		if (entry != g_pServerAuthentication->m_PlayerAuthenticationData.end() && entry->second.needPersistenceWriteOnLeave)
++			g_pServerAuthentication->WritePersistentData(self, true);
+ 
+ 		memset(self->m_PersistenceBuffer, 0, g_pServerAuthentication->m_PlayerAuthenticationData[self].pdataSize);
+ 		g_pServerAuthentication->RemovePlayerAuthData(self); // won't do anything 99% of the time, but just in case
+diff --git a/launcher/primedev/server/auth/serverauthentication.h b/launcher/primedev/server/auth/serverauthentication.h
+index 6ac635c..aa4b9be 100644
+--- a/launcher/primedev/server/auth/serverauthentication.h
++++ b/launcher/primedev/server/auth/serverauthentication.h
+@@ -3,6 +3,7 @@
+ #include "engine/r2engine.h"
+ #include <unordered_map>
+ #include <string>
++#include <ctime>
+ 
+ struct RemoteAuthData
+ {
+@@ -12,6 +13,8 @@ struct RemoteAuthData
+ 	// pdata
+ 	char* pdata;
+ 	size_t pdataSize;
++	time_t expires = 0;
++	bool consumed = false;
+ };
+ 
+ struct PlayerAuthenticationData
+@@ -19,6 +22,8 @@ struct PlayerAuthenticationData
+ 	bool usingLocalPdata;
+ 	size_t pdataSize;
+ 	bool needPersistenceWriteOnLeave = true;
++	std::string eastStarSession;
++	uint64_t eastStarSaveSequence = 0;
+ };
+ 
+ typedef int64_t (*CBaseServer__RejectConnectionType)(void* a1, unsigned int a2, void* a3, const char* a4, ...);
+@@ -41,7 +46,7 @@ public:
+ 	bool m_bStartingLocalSPGame = false;
+ 
+ public:
+-	void AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata);
++	void AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires = 0);
+ 
+ 	void AddPlayer(CBaseClient* pPlayer, const char* pAuthToken);
+ 	void RemovePlayer(CBaseClient* pPlayer);
+@@ -52,7 +57,7 @@ public:
+ 
+ 	void AuthenticatePlayer(CBaseClient* pPlayer, uint64_t iUid, char* pAuthToken);
+ 	bool RemovePlayerAuthData(CBaseClient* pPlayer);
+-	void WritePersistentData(CBaseClient* pPlayer);
++	void WritePersistentData(CBaseClient* pPlayer, bool finalSave = false);
+ };
+ 
+ extern ServerAuthenticationManager* g_pServerAuthentication;
+diff --git a/launcher/primedev/server/servernethooks.cpp b/launcher/primedev/server/servernethooks.cpp
+index 1936515..48a0cc0 100644
+--- a/launcher/primedev/server/servernethooks.cpp
++++ b/launcher/primedev/server/servernethooks.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <string>
+ #include <thread>
++#include <atomic>
+ #include <bcrypt.h>
+ 
+ AUTOHOOK_INIT()
+@@ -98,7 +99,9 @@ static void ProcessAtlasConnectionlessPacketSigreq1(netpacket_t* packet, bool db
+ 	pSig = pData.substr(0, HMACSHA256_LEN);
+ 	pData = pData.substr(HMACSHA256_LEN);
+ 
+-	if (!g_pMasterServerManager || !g_pMasterServerManager->m_sOwnServerAuthToken[0])
++	const std::string key = EastStarEnabled() ? EastStarSigningKey() :
++		(g_pMasterServerManager ? g_pMasterServerManager->m_sOwnServerAuthToken : "");
++	if (key.empty())
+ 	{
+ 		if (dbg)
+ 			spdlog::warn(
+@@ -109,9 +112,9 @@ static void ProcessAtlasConnectionlessPacketSigreq1(netpacket_t* packet, bool db
+ 		return;
+ 	}
+ 
+-	if (!VerifyHMACSHA256(std::string(g_pMasterServerManager->m_sOwnServerAuthToken), pSig, pData))
++	if (!VerifyHMACSHA256(key, pSig, pData))
+ 	{
+-		if (!Cvar_net_debug_atlas_packet_insecure->GetBool())
++		if (EastStarEnabled() || !Cvar_net_debug_atlas_packet_insecure->GetBool())
+ 		{
+ 			if (dbg)
+ 				spdlog::warn(
+@@ -130,6 +133,24 @@ static void ProcessAtlasConnectionlessPacketSigreq1(netpacket_t* packet, bool db
+ 	if (dbg)
+ 		spdlog::info("got Atlas connectionless packet (size={} type={} data={})", packet->size, pType, pData);
+ 
++	if (EastStarGameServer())
++	{
++		if (!g_pServerLimits->CheckConnectionlessPacketLimits(packet))
++			return;
++		static std::atomic_uint outstanding{0};
++		if (++outstanding > 16)
++		{
++			--outstanding;
++			return;
++		}
++		std::thread([data = std::move(pData)]
++		{
++			try { g_pMasterServerManager->ProcessConnectionlessPacketSigreq1(data); }
++			catch (...) { spdlog::error("EastStar preparing a join failed."); }
++			--outstanding;
++		}).detach();
++		return;
++	}
+ 	std::thread t(&MasterServerManager::ProcessConnectionlessPacketSigreq1, g_pMasterServerManager, pData);
+ 	t.detach();
+ 
+@@ -138,7 +159,9 @@ static void ProcessAtlasConnectionlessPacketSigreq1(netpacket_t* packet, bool db
+ 
+ static void ProcessAtlasConnectionlessPacket(netpacket_t* packet)
+ {
+-	bool dbg = Cvar_net_debug_atlas_packet->GetBool();
++	bool dbg = !EastStarEnabled() && Cvar_net_debug_atlas_packet->GetBool();
++	if (EastStarEnabled() && (!EastStarGameServer() || packet->size > 700))
++		return;
+ 
+ 	// extract kind, null-terminated type, data
+ 	std::string pType, pData;
+diff --git a/launcher/primedev/server/serverpresence.cpp b/launcher/primedev/server/serverpresence.cpp
+index 142bcdf..a7b2708 100644
+--- a/launcher/primedev/server/serverpresence.cpp
++++ b/launcher/primedev/server/serverpresence.cpp
+@@ -1,3 +1,5 @@
++#include "masterserver/masterserver.h"
++
+ #include "serverpresence.h"
+ #include "shared/playlist.h"
+ #include "core/tier0.h"
+@@ -153,7 +155,8 @@ void ServerPresenceManager::RunFrame(double flCurrentTime)
+ 		reporter->RunFrame(flCurrentTime, &m_ServerPresence);
+ 
+ 	// run on a specified delay
+-	if ((flCurrentTime - m_flLastPresenceUpdate) * 1000 < Cvar_ns_server_presence_update_rate->GetFloat())
++	if (!(EastStarGameServer() && m_bFirstPresenceUpdate) &&
++		(flCurrentTime - m_flLastPresenceUpdate) * 1000 < Cvar_ns_server_presence_update_rate->GetFloat())
+ 		return;
+ 
+ 	// is this the first frame we're updating this presence?
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut
+index b5176e9..b11471c 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut
+@@ -1353,6 +1353,30 @@ void function ConnectToServer( bool modsChanged = false )
+ 		}
+ 	}
+ 
++	if ( GetConVarBool( "ns_eaststar_enabled" ) )
++	{
++		NSPrepareEastStarConnection()
++		ToggleConnectingHUD( true )
++		while ( NSIsAuthenticatingWithServer() && !file.cancelConnection )
++			WaitFrame()
++		ToggleConnectingHUD( false )
++
++		if ( file.cancelConnection )
++		{
++			file.cancelConnection = false
++			return
++		}
++		if ( !NSWasAuthSuccessful() )
++		{
++			DialogData dialogData
++			dialogData.header = "#ERROR"
++			dialogData.message = NSGetAuthFailReason()
++			AddDialogButton( dialogData, "#B_BUTTON_DISMISS_RUI" )
++			OpenDialog( dialogData )
++			return
++		}
++	}
++
+ 	// only actually reload if we need to since the uiscript reset on reload lags hard
+ 	if ( modsChanged )
+ 		ReloadMods()

@@ -1,0 +1,38 @@
+name: Publish EastStar Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: eaststar-pages-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm run check && npm test && npm run build
+      - run: node scripts/prepare-upstream.mjs --verify
+  deploy:
+    runs-on: ubuntu-latest
+    needs: verify
+    environment: production
+    env:
+      EASTSTAR_PAGES_PROJECT: ${{ vars.EASTSTAR_PAGES_PROJECT }}
+      EASTSTAR_D1_ID: ${{ vars.EASTSTAR_D1_ID }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm run build
+      - run: npx --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/eaststar-deploy.jsonc
+      - run: npx --yes wrangler@4 pages deploy dist --project-name "$EASTSTAR_PAGES_PROJECT" --branch main --config .wrangler/eaststar-deploy.jsonc
