@@ -36,6 +36,6 @@ if (verify) {
     writeFileSync(file, `${config.trimEnd()}\nns_eaststar_enabled 1\n`);
   }
   git(target, 'submodule', 'update', '--init', '--recursive', '--depth', '1');
-  git(target, 'add', '--', 'launcher', 'mods');
+  git(target, 'add', '--', 'launcher', 'mods', 'nix/northstar-release.nix');
   console.log(`Prepared the EastStar sources at ${target}.`);
 }

@@ -24,6 +24,6 @@ if (process.env.EASTSTAR_D1_ID || process.env.EASTSTAR_PAGES_PROJECT) {
       id === '00000000-0000-0000-0000-000000000000') throw new Error('Set a real Pages project and D1 database ID');
   const config = await read('wrangler.jsonc');
   await mkdir(new URL('.wrangler/', root), { recursive: true });
-  await writeFile(new URL('.wrangler/eaststar-deploy.jsonc', root), config.replace('"name": "eaststar"', `"name": "${name}"`)
+  await writeFile(new URL('.wrangler/wrangler.jsonc', root), config.replace('"name": "eaststar"', `"name": "${name}"`)
     .replace('00000000-0000-0000-0000-000000000000', id).replace('./dist', '../dist').replace('./migrations', '../migrations'));
 }

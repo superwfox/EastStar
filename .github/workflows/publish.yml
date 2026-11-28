@@ -34,5 +34,5 @@ jobs:
         with:
           node-version: '24'
       - run: npm run build
-      - run: npx --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/eaststar-deploy.jsonc
-      - run: npx --yes wrangler@4 pages deploy dist --project-name "$EASTSTAR_PAGES_PROJECT" --branch main --config .wrangler/eaststar-deploy.jsonc
+      - run: npx --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/wrangler.jsonc
+      - run: npx --yes wrangler@4 pages deploy --cwd .wrangler --project-name "$EASTSTAR_PAGES_PROJECT" --branch main

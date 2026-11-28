@@ -885,3 +885,11 @@ index b5176e9..b11471c 100644
  	// only actually reload if we need to since the uiscript reset on reload lags hard
  	if ( modsChanged )
  		ReloadMods()
+diff --git a/nix/northstar-release.nix b/nix/northstar-release.nix
+--- a/nix/northstar-release.nix
++++ b/nix/northstar-release.nix
+@@ -43,3 +43,3 @@
+     cp -r $src/LEGAL.txt $out/R2Northstar/LEGAL.txt
+-    cp -r $src/r2ds.bat $out/r2ds.bat
++    cp -r $src/r2ds.bat $out/EastStarDedicatedServerStart.bat
+   '';

@@ -150,7 +150,7 @@ bool SendEastStarPreparation(const RemoteServerConnectionInfo& info, std::string
 }
 
 bool AwaitEastStarPreparation(const std::string& base, const std::string& uid, const std::string& playerToken,
-	const RemoteServerConnectionInfo& info, const rapidjson::Value& notice, std::string& failure)
+	const RemoteServerConnectionInfo& info, const rapidjson_document::ValueType& notice, std::string& failure)
 {
 	if (!notice.IsObject() || !notice.HasMember("signature") || !notice["signature"].IsString() ||
 		!notice.HasMember("payload") || !notice["payload"].IsString() || !IsHex(info.authToken, 31))

@@ -1,5 +1,13 @@
 name: Build EastStar LTS package
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.gitattributes'
+      - '.github/workflows/package.yml'
+      - 'native/**'
+      - 'package.json'
+      - 'scripts/prepare-upstream.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +28,7 @@ jobs:
           nix_conf: |
             experimental-features = nix-command flakes
       - run: node scripts/prepare-upstream.mjs --origin "$EASTSTAR_MASTER_ORIGIN"
-      - run: nix build .#release-zip
+      - run: nix build --print-build-logs .#release-zip
         working-directory: .upstream/v1.31.16
       - name: Prepare distribution asset and checksum
         run: |

@@ -16,7 +16,11 @@ EastStar 是基于 [R2Northstar/Northstar](https://github.com/R2Northstar/Norths
 node scripts/prepare-upstream.mjs --origin https://master.example.org
 ```
 
-脚本固定 Northstar `v1.31.16` 到 `1320095352372a20fce273709b1ab1c71a00a17f`，在 `.upstream/v1.31.16` 应用客户端和游戏服补丁，准备上游子模块并写入主服配置。在该目录使用 [Northstar 上游构建流程](https://github.com/R2Northstar/Northstar/blob/v1.31.16/.github/workflows/release.yml) 打包。也可以设置仓库变量 `EASTSTAR_MASTER_ORIGIN`，从正式分支手动运行 **Build EastStar LTS package**，取得 ZIP 和 SHA-256，再将两者发到公开 Releases。名单更新直接发布到 Pages。
+脚本固定 Northstar `v1.31.16` 到 `1320095352372a20fce273709b1ab1c71a00a17f`，在 `.upstream/v1.31.16` 应用客户端和游戏服补丁，准备上游子模块并写入主服配置。在该目录使用 [Northstar 上游构建流程](https://github.com/R2Northstar/Northstar/blob/v1.31.16/.github/workflows/release.yml) 打包。
+
+设置仓库变量 `EASTSTAR_MASTER_ORIGIN` 后，推送原生补丁或打包配置到 `main` 会自动运行 **Build EastStar LTS package**，也可以从该分支手动运行。ZIP 和 SHA-256 校验文件可从 Actions 的 Artifacts 下载，再将两者发到公开 Releases。名单更新直接发布到 Pages。
+
+同一个 LTS ZIP 包含两种启动入口。玩家运行 `NorthstarLauncher.exe`，服主运行 `EastStarDedicatedServerStart.bat`。
 
 公网专用服的游戏端口必须与审核名单一致。启动进程前设置 `EASTSTAR_SERVER_ID` 和 `EASTSTAR_SERVER_KEY`。前者取自名单，后者是维护者单独发给服主的 64 位十六进制随机凭据。客户端安装包和配置只包含主服地址。游戏服进程内执行验票和取档。
 
@@ -41,7 +45,15 @@ node scripts/prepare-upstream.mjs --origin https://master.example.org
 - 在 GitHub `production` environment 中只允许 `main` 部署。设置变量 `EASTSTAR_PAGES_PROJECT`、`EASTSTAR_D1_ID`、`CLOUDFLARE_ACCOUNT_ID` 和环境 secret `CLOUDFLARE_API_TOKEN`。让发布凭据只拥有目标 Cloudflare 账号所需的 Pages 和 D1 权限。
 - 为正式 HTTPS 域名启用 Cloudflare 代理和接口限速。让默认 Pages 地址转到正式域名。游戏客户端的 API 请求需要接收协议响应，避免对这些路径送出浏览器验证页面。
 
-`npm run build` 生成可部署的 `dist`。本地模板中的 D1 ID 是占位值。项目启用密码房时，密码与玩家票据仍通过 HTTPS 传输。主服返回的调试信息和日志应避开这些字段。
+设置 `EASTSTAR_PAGES_PROJECT` 和 `EASTSTAR_D1_ID` 后，`npm run build` 生成 `dist` 和 `.wrangler/wrangler.jsonc`。在仓库根目录运行以下命令。Pages 从 `.wrangler` 自动读取标准文件名的配置及其中的 `../dist`，D1 迁移则使用这个配置文件的路径。
+
+```powershell
+npm.cmd run build
+npx.cmd --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/wrangler.jsonc
+npx.cmd --yes wrangler@4 pages deploy --cwd .wrangler --branch main
+```
+
+本地模板中的 D1 ID 是占位值。项目启用密码房时，密码与玩家票据仍通过 HTTPS 传输。主服返回的调试信息和日志应避开这些字段。
 
 ## 存档与试点
 
