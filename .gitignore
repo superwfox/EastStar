@@ -3,5 +3,6 @@ dist/
 node_modules/
 .dev.vars
 .env
+token.json
 .upstream/
 *.zip

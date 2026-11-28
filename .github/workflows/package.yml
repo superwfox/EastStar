@@ -7,6 +7,7 @@ on:
       - '.github/workflows/package.yml'
       - 'native/**'
       - 'package.json'
+      - 'scripts/EastStarDedicatedServerStart.*'
       - 'scripts/prepare-upstream.mjs'
   workflow_dispatch:
 permissions:

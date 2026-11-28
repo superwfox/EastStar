@@ -67,7 +67,7 @@ function query(db, sql, ...parameters) {
   return db.prepare(sql).bind(...parameters);
 }
 
-async function readBody(request, limit) {
+async function readForm(request, limit) {
   if (!request.body || Number(request.headers.get('Content-Length')) > limit) fail(413, 'BAD_REQUEST', 'Request body too large');
   const reader = request.body.getReader();
   const pieces = [];
@@ -86,7 +86,14 @@ async function readBody(request, limit) {
   } finally {
     reader.releaseLock();
   }
-  return new Blob(pieces, { type: request.headers.get('Content-Type') ?? '' });
+  const contentType = request.headers.get('Content-Type');
+  const headers = contentType ? { 'Content-Type': contentType } : undefined;
+  // Multipart boundaries are case-sensitive. Blob.type would lowercase them.
+  try {
+    return await new Response(new Blob(pieces), { headers }).formData();
+  } catch {
+    fail(400, 'BAD_REQUEST', 'Invalid form data');
+  }
 }
 
 async function verifyEA(uid, token) {
@@ -144,7 +151,7 @@ export function createMaster(registry, starterData) {
       fail(400, 'BAD_REQUEST', 'The registered hostname must resolve to public IPv4');
     }
     if (Number(params.get('port')) !== entry.port) fail(400, 'BAD_REQUEST', 'Game port does not match the approved registry entry');
-    const form = await new Response(await readBody(request, 65536)).formData();
+    const form = await readForm(request, 65536);
     const modInfo = form.get('modinfo');
     const parsed = modInfo instanceof File ? JSON.parse(await modInfo.text()) : { Mods: [] };
     if (!Array.isArray(parsed.Mods) || parsed.Mods.length > 128) fail(400, 'BAD_REQUEST', 'Invalid server mod list');
@@ -215,7 +222,7 @@ export function createMaster(registry, starterData) {
     if (!ticketPattern.test(ticket ?? '') || !Number.isSafeInteger(sequence) || sequence < 1 || !['0', '1'].includes(final)) {
       fail(400, 'BAD_REQUEST', 'Invalid save session');
     }
-    const form = await new Response(await readBody(request, persistenceLimit + 4096)).formData();
+    const form = await readForm(request, persistenceLimit + 4096);
     const part = form.get('pdata');
     if (!(part instanceof File) || part.size < starter.byteLength || part.size > persistenceLimit) fail(400, 'BAD_REQUEST', 'Invalid persistence file');
     const data = await part.arrayBuffer();

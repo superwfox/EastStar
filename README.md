@@ -22,7 +22,9 @@ node scripts/prepare-upstream.mjs --origin https://master.example.org
 
 同一个 LTS ZIP 包含两种启动入口。玩家运行 `NorthstarLauncher.exe`，服主运行 `EastStarDedicatedServerStart.bat`。
 
-公网专用服的游戏端口必须与审核名单一致。启动进程前设置 `EASTSTAR_SERVER_ID` 和 `EASTSTAR_SERVER_KEY`。前者取自名单，后者是维护者单独发给服主的 64 位十六进制随机凭据。客户端安装包和配置只包含主服地址。游戏服进程内执行验票和取档。
+服主首次双击 BAT 时粘贴维护者提供的开服码，格式为 `ID:端口:Key`，端口需与审核名单一致。启动器把凭据保存到游戏根目录的 `token.json`，之后双击会选择下一条空闲记录。所有记录都在使用时，可输入另一台专用服的开服码。`token.json` 是本机明文配置，请与服主密钥一起保管。游戏服进程内执行验票和取档。
+
+在 Windows 上，把 LTS ZIP 放到桌面，从 Titanfall 2 游戏根目录运行 `scripts/prepare-dedicated.ps1` 的完整路径。脚本按专用服资源清单生成桌面的 `EastStar-Dedicated-Slim`，默认监听 UDP `37015`，可通过 `-Port` 修改。原游戏文件留在安装目录。 [Northstar 专用服精简清单](https://github.com/pg9182/northstar-dedicated#reducing-the-size)
 
 ## 名单和 Pages
 

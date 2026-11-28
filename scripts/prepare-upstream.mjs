@@ -30,12 +30,15 @@ if (verify) {
 } else {
   git(target, 'apply', overlay);
   copyFileSync(join(root, 'native', 'eaststar.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar.inl'));
+  for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1']) {
+    copyFileSync(join(root, 'scripts', file), join(target, 'nix', file));
+  }
   for (const path of ['mods/Northstar.Client/mod/cfg/autoexec_ns_client.cfg', 'mods/Northstar.CustomServers/mod/cfg/autoexec_ns_server.cfg']) {
     const file = join(target, path);
     const config = readFileSync(file, 'utf8').replace(/^ns_masterserver_hostname\s+"[^"]*"/m, `ns_masterserver_hostname "${origin.origin}"`);
     writeFileSync(file, `${config.trimEnd()}\nns_eaststar_enabled 1\n`);
   }
   git(target, 'submodule', 'update', '--init', '--recursive', '--depth', '1');
-  git(target, 'add', '--', 'launcher', 'mods', 'nix/northstar-release.nix');
+  git(target, 'add', '--', 'launcher', 'mods', 'nix');
   console.log(`Prepared the EastStar sources at ${target}.`);
 }

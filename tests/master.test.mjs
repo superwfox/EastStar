@@ -48,10 +48,11 @@ test('registration, real join states and cross-server save fencing', async t => 
   const bootA = 'b'.repeat(32);
   const bootB = 'c'.repeat(32);
   async function register(id, boot, port) {
-    const form = new FormData();
-    form.set('modinfo', new Blob(['{"Mods":[]}']), 'modinfo.json');
+    const boundary = 'EastStarRegistrationAbC';
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="modinfo"; filename="modinfo.json"\r\n` +
+      `Content-Type: application/json\r\n\r\n{"Mods":[]}\r\n--${boundary}--\r\n`;
     return req(`/server/add_server?port=${port}&maxPlayers=12&name=Trial&map=mp_angel_city&playlist=aitdm`,
-      { method: 'POST', headers: serverHeaders(id, boot), body: form });
+      { method: 'POST', headers: { ...serverHeaders(id, boot), 'Content-Type': `multipart/form-data; boundary=${boundary}` }, body });
   }
   assert.equal((await register(A, bootA, 37015)).status, 200);
   assert.equal((await register(B, bootB, 37016)).status, 200);
