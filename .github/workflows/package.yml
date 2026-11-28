@@ -1,4 +1,5 @@
 name: Build EastStar LTS package
+
 on:
   push:
     branches: [main]
@@ -10,42 +11,70 @@ on:
       - 'scripts/EastStarDedicatedServerStart.*'
       - 'scripts/prepare-upstream.mjs'
   workflow_dispatch:
+
 permissions:
-  contents: read
+  contents: write
+
 jobs:
   package:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+
     env:
       EASTSTAR_MASTER_ORIGIN: ${{ vars.EASTSTAR_MASTER_ORIGIN }}
+
     steps:
       - uses: actions/checkout@v6
+
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+
       - run: npm run check && npm test
+
       - uses: nixbuild/nix-quick-install-action@v35
         with:
           nix_conf: |
             experimental-features = nix-command flakes
+
       - run: node scripts/prepare-upstream.mjs --origin "$EASTSTAR_MASTER_ORIGIN"
+
       - run: nix build --print-build-logs .#release-zip
         working-directory: .upstream/v1.31.16
+
       - name: Prepare distribution asset and checksum
         run: |
           mkdir package-output
           cp .upstream/v1.31.16/result/Northstar.release.v1.31.16.zip package-output/EastStar.release.v1.31.16.zip
           cd package-output
           sha256sum EastStar.release.v1.31.16.zip > SHA256SUMS
+
       - name: Upload LTS ZIP
         uses: actions/upload-artifact@v7
         with:
           path: package-output/EastStar.release.v1.31.16.zip
           archive: false
           if-no-files-found: error
+
       - name: Upload SHA-256 checksum
         uses: actions/upload-artifact@v7
         with:
           path: package-output/SHA256SUMS
           archive: false
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.31.16-lts.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+
+          git log -1 --format=%B "$GITHUB_SHA" > release-notes.md
+
+          gh release create "$TAG" \
+            package-output/EastStar.release.v1.31.16.zip \
+            package-output/SHA256SUMS \
+            --title "EastStar LTS ${TAG}" \
+            --notes-file release-notes.md \
+            --target "$GITHUB_SHA" \
+            --latest
