@@ -84,6 +84,38 @@ test('registration, real join states and cross-server save fencing', async t => 
   const other = (await join(B).then(r => r.json())).authToken;
   const loaded = new Uint8Array(await req(`/server/connect?token=${other}`, { headers: serverHeaders(B, bootB) }).then(r => r.arrayBuffer()));
   assert.deepEqual(loaded, updated);
+  assert.equal((await req(`/server/connect?token=${other}&reject=`, { method: 'POST', headers: serverHeaders(B, bootB) })).status, 200);
+  assert.equal((await req(`/server/activate?token=${other}`, { method: 'POST', headers: serverHeaders(B, bootB) })).status, 200);
+
+  const clientSave = (tokenHeader, value, targetUid = uid) => {
+    const form = new FormData();
+    form.set('pdata', new Blob([value]), 'file.pdata');
+    return req(`/client/write_persistence?id=${targetUid}`, {
+      method: 'POST',
+      headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
+      body: form
+    });
+  };
+  const inboxUpdated = updated.slice();
+  inboxUpdated[inboxUpdated.length - 1] ^= 2;
+  assert.equal((await clientSave('', inboxUpdated)).status, 401);
+  assert.equal((await clientSave('deadbeef'.repeat(4), inboxUpdated)).status, 401);
+  assert.equal((await clientSave(playerToken, inboxUpdated)).status, 409);
+
+  const finalizeB = new FormData();
+  finalizeB.set('pdata', new Blob([updated]), 'player.pdata');
+  assert.equal((await req(`/accounts/write_persistence?id=${uid}&serverId=${B}&session=${other}&seq=1&final=1`,
+    { method: 'POST', headers: serverHeaders(B, bootB), body: finalizeB })).status, 200);
+
+  assert.equal((await clientSave(playerToken, new Uint8Array(100))).status, 400);
+  assert.equal((await clientSave(playerToken, inboxUpdated)).status, 200);
+
+  const selfAuth = await req(`/client/auth_with_self?id=${uid}&playerToken=${playerToken}`, { method: 'POST' }).then(r => r.json());
+  assert.deepEqual(Uint8Array.from(selfAuth.persistentData), inboxUpdated);
+
+  const third = (await join(B).then(r => r.json())).authToken;
+  const reloaded = new Uint8Array(await req(`/server/connect?token=${third}`, { headers: serverHeaders(B, bootB) }).then(r => r.arrayBuffer()));
+  assert.deepEqual(reloaded, inboxUpdated);
 
   assert.equal((await req('/server/remove_server', { method: 'DELETE', headers: serverHeaders(A, bootA) })).status, 200);
   assert.equal((await register(A, bootA, 37015)).status, 409);

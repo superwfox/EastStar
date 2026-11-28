@@ -236,6 +236,19 @@ export function createMaster(registry, starterData) {
       prepare: { payload, signature: hex(await sign(signatureKey, payload)) } });
   }
 
+  function bearerToken(request) {
+    return request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{32})$/)?.[1];
+  }
+
+  async function readPersistence(request) {
+    const form = await readForm(request, persistenceLimit + 4096);
+    const part = form.get('pdata');
+    if (!(part instanceof File) || part.size < starter.byteLength || part.size > persistenceLimit) {
+      fail(400, 'BAD_REQUEST', 'Invalid persistence file');
+    }
+    return await part.arrayBuffer();
+  }
+
   async function save(request, db, params, server) {
     const uid = uidOf(params.get('id'));
     const ticket = params.get('session');
@@ -244,10 +257,7 @@ export function createMaster(registry, starterData) {
     if (!ticketPattern.test(ticket ?? '') || !Number.isSafeInteger(sequence) || sequence < 1 || !['0', '1'].includes(final)) {
       fail(400, 'BAD_REQUEST', 'Invalid save session');
     }
-    const form = await readForm(request, persistenceLimit + 4096);
-    const part = form.get('pdata');
-    if (!(part instanceof File) || part.size < starter.byteLength || part.size > persistenceLimit) fail(400, 'BAD_REQUEST', 'Invalid persistence file');
-    const data = await part.arrayBuffer();
+    const data = await readPersistence(request);
     const digest = `${final}:${await hash(data)}`;
     const time = now();
     const scope = [ticket, uid, server.id, server.boot];
@@ -263,6 +273,22 @@ export function createMaster(registry, starterData) {
     ]);
     if (update.meta.changes || (receipt.results[0]?.last_seq === sequence && receipt.results[0]?.last_hash === digest)) return json({ success: true });
     fail(409, 'UNAUTHORIZED_GAMESERVER', 'Save session has ended or a newer save is already stored');
+  }
+
+  async function saveLocal(request, db, params) {
+    const uid = uidOf(params.get('id'));
+    await clientAuth(db, uid, bearerToken(request));
+    const data = await readPersistence(request);
+    const time = now();
+    const guard = `NOT EXISTS (SELECT 1 FROM joins WHERE uid = ? AND (state = 'active' OR
+      (state IN ('pending', 'preparing', 'ready') AND expires > ?)) AND EXISTS
+      (SELECT 1 FROM server_runs WHERE server_id = joins.server_id AND boot_id = joins.boot_id AND stopped_at IS NULL))`;
+    const result = await query(db,
+      `INSERT INTO saves (uid, data, saved_at) SELECT ?, ?, ? WHERE ${guard}
+        ON CONFLICT (uid) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at`,
+      uid, data, time, uid, time).run();
+    if (!result.meta.changes) fail(409, 'SAVE_PENDING', 'Finish leaving the game server before saving local lobby progress');
+    return json({ success: true });
   }
 
   return async function handle(request, env) {
@@ -304,12 +330,12 @@ export function createMaster(registry, starterData) {
       if (path === '/client/auth_with_server' && request.method === 'POST') return await beginJoin(db, env, params);
       if (path === '/client/join_status' && request.method === 'POST') {
         const uid = uidOf(params.get('id'));
-        const bearer = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{32})$/)?.[1];
-        await clientAuth(db, uid, bearer);
+        await clientAuth(db, uid, bearerToken(request));
         const join = await query(db, 'SELECT state, expires, reject_reason FROM joins WHERE ticket = ? AND uid = ?', params.get('ticket'), uid).first();
         if (!join || (join.state !== 'active' && join.expires <= now())) fail(404, 'CONNECTION_REJECTED', 'Join ticket expired');
         return json({ success: true, state: join.state, reason: join.reject_reason });
       }
+      if (path === '/client/write_persistence' && request.method === 'POST') return await saveLocal(request, db, params);
 
       if (path.startsWith('/server/') || path === '/accounts/write_persistence') {
         if (path === '/accounts/write_persistence' && request.method === 'POST' && !params.get('serverId') && !request.headers.has('Authorization')) {
