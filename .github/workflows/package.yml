@@ -36,7 +36,15 @@ jobs:
           cp .upstream/v1.31.16/result/Northstar.release.v1.31.16.zip package-output/EastStar.release.v1.31.16.zip
           cd package-output
           sha256sum EastStar.release.v1.31.16.zip > SHA256SUMS
-      - uses: actions/upload-artifact@v5
+      - name: Upload LTS ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: EastStar-v1.31.16-LTS
-          path: package-output/
+          path: package-output/EastStar.release.v1.31.16.zip
+          archive: false
+          if-no-files-found: error
+      - name: Upload SHA-256 checksum
+        uses: actions/upload-artifact@v7
+        with:
+          path: package-output/SHA256SUMS
+          archive: false
+          if-no-files-found: error

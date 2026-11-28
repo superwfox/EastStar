@@ -18,7 +18,7 @@ node scripts/prepare-upstream.mjs --origin https://master.example.org
 
 脚本固定 Northstar `v1.31.16` 到 `1320095352372a20fce273709b1ab1c71a00a17f`，在 `.upstream/v1.31.16` 应用客户端和游戏服补丁，准备上游子模块并写入主服配置。在该目录使用 [Northstar 上游构建流程](https://github.com/R2Northstar/Northstar/blob/v1.31.16/.github/workflows/release.yml) 打包。
 
-设置仓库变量 `EASTSTAR_MASTER_ORIGIN` 后，推送原生补丁或打包配置到 `main` 会自动运行 **Build EastStar LTS package**，也可以从该分支手动运行。ZIP 和 SHA-256 校验文件可从 Actions 的 Artifacts 下载，再将两者发到公开 Releases。名单更新直接发布到 Pages。
+设置仓库变量 `EASTSTAR_MASTER_ORIGIN` 后，推送原生补丁或打包配置到 `main` 会自动运行 **Build EastStar LTS package**，也可以从该分支手动运行。Actions 的 Artifacts 提供 `EastStar.release.v1.31.16.zip` 和 `SHA256SUMS` 两个独立下载，均保留原文件格式。需要公开分发时，可把两个文件发到 Releases。名单更新直接发布到 Pages。
 
 同一个 LTS ZIP 包含两种启动入口。玩家运行 `NorthstarLauncher.exe`，服主运行 `EastStarDedicatedServerStart.bat`。
 
@@ -26,7 +26,7 @@ node scripts/prepare-upstream.mjs --origin https://master.example.org
 
 ## 名单和 Pages
 
-`registry/servers.json` 由受邀服主提交 PR。每条记录包含服务器 ID、GitHub 用户名、域名和游戏端口。
+受邀服主通过私有 `EastStar-Registry` 仓库的 `registry/servers.json` 提交名单更新。每条记录包含服务器 ID、GitHub 用户名、域名和游戏端口。
 
 ```json
 {
@@ -39,21 +39,42 @@ node scripts/prepare-upstream.mjs --origin https://master.example.org
 
 维护者分配稳定 ID，审核服主和域名归属。域名应直接解析到玩家可连接的公网 IPv4。名单是静态批准记录，启动登记和正常关服更新显示状态。名单显示最近登记时间。异常退出的服务器可能继续可见，玩家入服超时只影响该次尝试。
 
-创建独立 Pages Direct Upload 项目和 D1 数据库。用仓库的 `migrations` 初始化数据库，在 Pages 项目中设置 `DB` 绑定，并把 `SERVER_KEYS` 设为以服务器 ID 为键、服主凭据为值的 JSON secret。可设置 `PUBLIC_HOST` 限制 API 只接收正式主服域名的请求。正式发布配置如下。
+在私有名单仓库保护 `main` 并要求维护者审核。将指向 API 仓库 `main` 的 Cloudflare Deploy Hook 配置为名单仓库的 Actions secret `EASTSTAR_PAGES_DEPLOY_HOOK`。名单更新合并后，仓库工作流会触发 Pages 构建。
 
-- 私有仓库使用 GitHub Pro 分支保护。创建 `.github/CODEOWNERS`，以你的 GitHub 用户名作为默认负责人，并要求 `main` 通过负责人审核和 **Review server registry** 检查。有新提交时重新审核。PR 反馈工作流只运行正式分支上的名单校验器。
-- 在 GitHub `production` environment 中只允许 `main` 部署。设置变量 `EASTSTAR_PAGES_PROJECT`、`EASTSTAR_D1_ID`、`CLOUDFLARE_ACCOUNT_ID` 和环境 secret `CLOUDFLARE_API_TOKEN`。让发布凭据只拥有目标 Cloudflare 账号所需的 Pages 和 D1 权限。
-- 为正式 HTTPS 域名启用 Cloudflare 代理和接口限速。让默认 Pages 地址转到正式域名。游戏客户端的 API 请求需要接收协议响应，避免对这些路径送出浏览器验证页面。
+### Cloudflare Pages 自动部署
 
-设置 `EASTSTAR_PAGES_PROJECT` 和 `EASTSTAR_D1_ID` 后，`npm run build` 生成 `dist` 和 `.wrangler/wrangler.jsonc`。在仓库根目录运行以下命令。Pages 从 `.wrangler` 自动读取标准文件名的配置及其中的 `../dist`，D1 迁移则使用这个配置文件的路径。
+在 Cloudflare 创建 Git 集成类型的 Pages 项目并连接 EastStar API 仓库。现有 Direct Upload 项目需要保留其入口，供仍使用该地址的 LTS 客户端连接。
+
+| Pages 设置 | 值 |
+| --- | --- |
+| Production branch | `main` |
+| Framework preset | `None` |
+| Root directory | 留空，使用仓库根目录 |
+| Build command | `npm run check && npm test && npm run build` |
+| Build output directory | `dist` |
+| Build environment variable | `NODE_VERSION=24` |
+| Functions compatibility date | `2026-08-04` 或更新 |
+
+在 Cloudflare Production 配置 `EASTSTAR_REGISTRY_REPOSITORY=superwfox/EastStar-Registry`，并设置加密变量 `EASTSTAR_REGISTRY_TOKEN`，使用仅对名单仓库有 `Contents: Read` 权限的 GitHub 令牌。构建读取并校验该仓库 `main` 的名单。拉取或校验失败时构建会失败，现有部署继续使用上一份名单。两项均未配置时，本地构建使用 API 仓库里的默认名单。
+
+在 Cloudflare 的 Production 设置中，将 `DB` 绑定到已初始化的现有 D1 数据库，并把 `SERVER_KEYS` 设为以服务器 ID 为键、服主凭据为值的 JSON secret。首次设置或更新绑定后重新部署，再访问 `/client/servers` 验证返回 HTTP 200 和 JSON 数组。预览环境可关闭，或使用单独的 D1 数据库和测试服凭据。
+
+可在切换完成后设置 `PUBLIC_HOST`，将 API 请求限制在正式主服域名。为该域名启用 Cloudflare 代理和接口限速，确保 API 路径可直接返回协议响应。
+
+### D1 迁移与手动发布
+
+Cloudflare 的 Git 构建负责更新 Pages。新建数据库或增加 SQL 迁移时，在发布依赖新结构的代码前，先用 Wrangler 对目标 D1 应用迁移。沿用已经完成迁移的数据库时，可直接绑定。
+
+设置 `EASTSTAR_PAGES_PROJECT` 和 `EASTSTAR_D1_ID` 后，从仓库根目录生成 Wrangler 配置并应用迁移。
 
 ```powershell
 npm.cmd run build
 npx.cmd --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/wrangler.jsonc
-npx.cmd --yes wrangler@4 pages deploy --cwd .wrangler --branch main
 ```
 
-本地模板中的 D1 ID 是占位值。项目启用密码房时，密码与玩家票据仍通过 HTTPS 传输。主服返回的调试信息和日志应避开这些字段。
+维护现有 Direct Upload 试点时，可运行 `npx.cmd --yes wrangler@4 pages deploy --cwd .wrangler --branch main`。也可在 GitHub 手动运行 **Publish EastStar Pages (Direct Upload)**，通过 `production` 环境提供 `EASTSTAR_PAGES_PROJECT`、`EASTSTAR_D1_ID`、`CLOUDFLARE_ACCOUNT_ID` 和 `CLOUDFLARE_API_TOKEN`，并把凭据权限限制在目标 Cloudflare 账号的 Pages 和 D1。
+
+项目启用密码房时，密码与玩家票据仍通过 HTTPS 传输。主服返回的调试信息和日志应避开这些字段。
 
 ## 存档与试点
 
