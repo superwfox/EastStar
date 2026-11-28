@@ -96,24 +96,46 @@ async function readForm(request, limit) {
   }
 }
 
-async function verifyEA(uid, token) {
+function eaLoginUnavailable(ray, phase, upstreamStatus = null) {
+  console.warn(JSON.stringify({ event: 'ea_origin_auth_unavailable', ray, phase, upstreamStatus }));
+  fail(503, 'INTERNAL_SERVER_ERROR', 'EA login is temporarily unavailable');
+}
+
+async function verifyEA(uid, token, ray) {
   if (!token || token.length > 2048) fail(401, 'UNAUTHORIZED', 'EA login required');
   const url = new URL('https://r2-pc.stryder.respawn.com/nucleus-oauth.php');
   url.search = new URLSearchParams({ qt: 'origin-requesttoken', type: 'server_token', code: token,
     forceTrial: '0', proto: '0', json: '1', env: 'production', userId: BigInt(uid).toString(16).toUpperCase() });
+  let response;
+  try {
+    response = await fetch(url, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(5000) });
+  } catch (error) {
+    eaLoginUnavailable(ray, error?.name === 'TimeoutError' ? 'fetch_timeout' : 'fetch_failed');
+  }
+  if (response.status >= 300 && response.status < 400) {
+    eaLoginUnavailable(ray, 'upstream_redirect', response.status);
+  }
+
+  let body;
+  try {
+    body = await response.text();
+  } catch (error) {
+    eaLoginUnavailable(ray, error?.name === 'TimeoutError' ? 'body_timeout' : 'body_read_failed', response.status);
+  }
+  if (!body.trim()) eaLoginUnavailable(ray, 'empty_response', response.status);
+
   let identity;
   try {
-    const response = await fetch(url, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
-    const body = await response.text();
-    try {
-      identity = JSON.parse(body);
-    } catch {
-      identity = JSON.parse(body.replaceAll('"{', '{').replaceAll('}"', '}'));
-    }
-    if (!response.ok && identity?.success !== false) throw new Error('EA HTTP response');
+    identity = JSON.parse(body);
   } catch {
-    fail(503, 'INTERNAL_SERVER_ERROR', 'EA login is temporarily unavailable');
+    try {
+      identity = JSON.parse(body.replaceAll('"{', '{').replaceAll('}"', '}'));
+    } catch {
+      eaLoginUnavailable(ray, 'invalid_json', response.status);
+    }
   }
+  if (!response.ok && identity?.success !== false) eaLoginUnavailable(ray, 'upstream_http_error', response.status);
+
   if (identity?.success === false) fail(401, 'UNAUTHORIZED', 'EA rejected this login');
   if (!identity?.storeUri?.includes('/titanfall-2')) fail(403, 'UNAUTHORIZED_GAME', 'Titanfall 2 ownership could not be confirmed');
   if (Number(identity.hasOnlineAccess) !== 1) fail(403, 'UNAUTHORIZED_MULTIPLAYER', 'EA multiplayer is unavailable for this account');
@@ -265,7 +287,9 @@ export function createMaster(registry, starterData) {
       if (path === '/client/announcements' && request.method === 'GET') return json({});
       if (path === '/client/origin_auth' && request.method === 'GET') {
         const uid = uidOf(params.get('id'));
-        const username = await verifyEA(uid, params.get('token'));
+        const header = request.headers.get('CF-Ray');
+        const ray = /^[a-f0-9]{16,32}(?:-[A-Z0-9]{3,5})?$/i.test(header ?? '') ? header : null;
+        const username = await verifyEA(uid, params.get('token'), ray);
         const token = randomHex(32);
         await query(db, `INSERT INTO players VALUES (?, ?, ?, ?) ON CONFLICT (uid) DO UPDATE SET username = excluded.username,
           token_hash = excluded.token_hash, token_expires = excluded.token_expires`, uid, username, await hash(token), now() + 86400).run();
