@@ -59,6 +59,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 
 玩家从「我要开服」登录、提交申请并管理自己的服务器。审核通过后，服主可查看 `ID:端口:Key` 开服码。正式服可写入共享对局数据，娱乐服只确认离服结算顺序。官网生产构建从空的旧清单开始，测试服通过官网申请并领取新开服码。
 
+### 私有登记仓通知
+
+在 `eaststar-pilot` 的 Production 运行环境添加 Secret `EASTSTAR_REGISTRY_ISSUES_TOKEN`。使用仅授权私有仓库 `superwfox/EastStar-Registry` 的 GitHub fine-grained personal access token，仓库权限为 **Issues → Read and write**。新申请会在私有仓创建并分派一条 Issue，内容只有随机申请编号和官网审核入口。审核通过、驳回或撤回时关闭 Issue。申请者登录官网查看自己的进度。
+
+迁移 `0003_registry_issues.sql` 启用通知队列，只登记迁移后新增的申请。GitHub 请求失败时会保留待处理任务，维护者再次打开官网审核列表时可重试。若 Token 属于 `superwfox`，在 GitHub 通知设置启用 **Include your own updates**，并在登记仓 **Watch** 设置订阅 Issues。
+
 ## 上游与许可证
 
 EastStar 基于 [Northstar](https://github.com/R2Northstar/Northstar)，初始玩家存档来自 [Atlas](https://github.com/R2Northstar/Atlas)。[Northstar 许可证](src/upstream/LICENSE-Northstar.txt) · [Atlas 许可证](src/upstream/LICENSE-Atlas.txt)

@@ -34,7 +34,7 @@ async function readRegistry() {
 }
 
 const catalog = validateRegistry(await readRegistry());
-const modules = ['registry', 'runtime', 'web-auth', 'website', 'master'];
+const modules = ['registry', 'runtime', 'web-auth', 'registry-notifications', 'website', 'master'];
 const worker = (await Promise.all(modules.map(name => read(`src/${name}.mjs`))))
   .map(source => source.replace(/^import .+ from '\.\/[^']+';\r?\n/gm, '').replace(/^export /gm, ''))
   .join('\n');

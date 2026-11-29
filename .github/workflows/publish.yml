@@ -55,6 +55,7 @@ jobs:
           node --check src/runtime.mjs
           node --check src/web-auth.mjs
           node --check src/website.mjs
+          node --check src/registry-notifications.mjs
           npm test
           node --check "$EASTSTAR_WEB_DIR/site.js"
           node --check "$EASTSTAR_WEB_DIR/servers.js"

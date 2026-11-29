@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMaster } from '../src/master.mjs';
 import { validateRegistry } from '../src/registry.mjs';
+import { hash, now } from '../src/runtime.mjs';
 
 function isolatedDatabase() {
   const sqlite = new DatabaseSync(':memory:');
@@ -200,4 +201,84 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
   const profileFailed = await callback('test-profile-failed');
   assert.equal(profileFailed.headers.get('location'), '/?login=oauth_profile&github_status=403%2F404#host');
   assert.equal(cookie(profileFailed, '__Host-eaststar_web'), undefined);
+});
+
+test('new server applications notify the private registry and close the issue after review', async t => {
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const origin = 'https://eaststar.example';
+  const env = {
+    DB: db, EASTSTAR_SITE_ORIGIN: origin, EASTSTAR_REVIEWER_GITHUB_IDS: '42',
+    EASTSTAR_SITE_SERVER_KEY: 'a'.repeat(64), EASTSTAR_REGISTRY_ISSUES_TOKEN: 'test-token'
+  };
+  const applicant = '1'.repeat(64);
+  const reviewer = '2'.repeat(64);
+  const other = '3'.repeat(64);
+  const session = db.sqlite.prepare('INSERT INTO site_sessions VALUES (?, ?, ?, ?)');
+  session.run(await hash(applicant), '10', 'private-applicant', now() + 3600);
+  session.run(await hash(reviewer), '42', 'reviewer', now() + 3600);
+  session.run(await hash(other), '11', 'other', now() + 3600);
+
+  const handle = createMaster([], '');
+  const waits = [];
+  const ctx = { waitUntil: (promise) => waits.push(promise) };
+  const request = (path, token, method = 'GET', data, context = ctx) => handle(new Request(`${origin}/api/site/${path}`, {
+    method,
+    headers: { Origin: origin, Cookie: `__Host-eaststar_web=${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  }), env, context);
+  const flush = () => Promise.all(waits.splice(0));
+  const details = {
+    type: 'formal', host: 'server.example.com', port: 37015, name: 'Private server name',
+    description: 'Private description', qq: '123456'
+  };
+  assert.equal((await request('applications', applicant, 'POST', { ...details, port: 37014 }, null)).status, 201);
+  db.sqlite.exec(readFileSync(new URL('../migrations/0003_registry_issues.sql', import.meta.url), 'utf8'));
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS count FROM registry_issue_notifications').get().count, 0);
+
+  const requests = [];
+  const issues = [];
+  const log = t.mock.method(console, 'error', () => {});
+  const issuesApi = 'https://api.github.com/repos/superwfox/EastStar-Registry/issues';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, method: options.method, authorization: options.headers.Authorization, body: options.body });
+    if (options.method === 'POST') {
+      issues.push({ number: 24, ...JSON.parse(options.body) });
+      throw new Error('GitHub accepted the issue but its response was lost');
+    }
+    if (options.method === 'GET') return Response.json(issues);
+    return Response.json({ ...issues[0], state: 'closed' });
+  });
+
+  const submitted = await request('applications', applicant, 'POST', details);
+  assert.equal(submitted.status, 201);
+  const { application } = await submitted.json();
+  await flush();
+  assert.equal(log.mock.callCount(), 1);
+  assert.deepEqual(requests[0], {
+    url: issuesApi, method: 'POST', authorization: 'Bearer test-token',
+    body: JSON.stringify({
+      title: `新开服申请 ${application.id}`,
+      body: `申请编号：${application.id}\n\n[在官网登录并查看审核队列](${origin}/#host)`,
+      assignees: ['superwfox']
+    })
+  });
+  assert.deepEqual(await request('applications', other).then(response => response.json()), { applications: [] });
+  assert.equal((await request('review', other)).status, 403);
+
+  const approved = await request(`review/${application.id}`, reviewer, 'POST', { status: 'approved', revision: 1 });
+  assert.equal(approved.status, 200);
+  await flush();
+  assert.equal(issues.length, 1);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1].method, 'GET');
+  assert.ok(requests[1].url.startsWith(`${issuesApi}?`));
+  assert.deepEqual(requests[2], {
+    url: `${issuesApi}/24`, method: 'PATCH', authorization: 'Bearer test-token', body: '{"state":"closed"}'
+  });
+  assert.equal((await request('applications', applicant).then(response => response.json())).applications
+    .find(row => row.id === application.id).status, 'approved');
+  assert.equal((await request('review', reviewer)).status, 200);
+  await flush();
+  assert.equal(requests.length, 3);
 });

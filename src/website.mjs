@@ -1,6 +1,7 @@
 import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount } from './web-auth.mjs';
+import { scheduleRegistryIssue } from './registry-notifications.mjs';
 
 const siteApi = '/api/site/';
 
@@ -106,7 +107,7 @@ async function submitServer(db, catalog, user, body) {
   randomHex(32), user.githubId, user.login, data.type, data.host, data.port, data.name, data.description, data.qq,
   timestamp, timestamp, data.host, data.port).first();
   if (!row) fail(409, 'conflict');
-  return json({ application: publicApplication(row) }, 201);
+  return row;
 }
 
 async function updateApplication(db, catalog, user, id, body) {
@@ -156,7 +157,7 @@ async function reviewApplication(env, catalog, user, id, body) {
 }
 
 export function createWebsite(catalog) {
-  return async function handleWebsite(request, env, url) {
+  return async function handleWebsite(request, env, url, ctx) {
     const path = url.pathname.slice(siteApi.length);
     const method = request.method;
     const db = env.DB;
@@ -176,21 +177,30 @@ export function createWebsite(catalog) {
         const { results } = await query(db, 'SELECT * FROM server_applications WHERE github_id = ? ORDER BY created_at DESC', user.githubId).all();
         return json({ applications: results.map(publicApplication) });
       }
-      if (path === 'applications' && method === 'POST') return await submitServer(db, catalog, user, await siteRequestBody(request));
+      if (path === 'applications' && method === 'POST') {
+        const application = await submitServer(db, catalog, user, await siteRequestBody(request));
+        scheduleRegistryIssue(env, ctx, application.id);
+        return json({ application: publicApplication(application) }, 201);
+      }
       if (path === 'review' && method === 'GET') {
         const { results } = await db.prepare("SELECT * FROM server_applications WHERE status = 'pending' ORDER BY created_at").all();
+        scheduleRegistryIssue(env, ctx);
         return json({ applications: results.map(publicApplication) });
       }
       const [group, id, action, extra] = path.split('/');
       if (!isServerId(id) || extra) fail(404, 'missing');
       if (group === 'review' && !action && method === 'POST') {
-        return await reviewApplication(env, catalog, user, id, await siteRequestBody(request));
+        const response = await reviewApplication(env, catalog, user, id, await siteRequestBody(request));
+        scheduleRegistryIssue(env, ctx, id);
+        return response;
       }
       if (group === 'applications' && !action && method === 'PATCH') {
         return await updateApplication(db, catalog, user, id, await siteRequestBody(request));
       }
       if (group === 'applications' && action === 'withdraw' && method === 'POST') {
-        return await withdrawApplication(db, user, id, await siteRequestBody(request));
+        const response = await withdrawApplication(db, user, id, await siteRequestBody(request));
+        scheduleRegistryIssue(env, ctx, id);
+        return response;
       }
       if (group === 'applications' && action === 'key' && method === 'POST') {
         const server = await query(db, `SELECT id, port, type FROM server_applications

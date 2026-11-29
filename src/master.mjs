@@ -234,14 +234,14 @@ export function createMaster(registry, starterData) {
     return json({ success: true });
   }
 
-  return async function handle(request, env) {
+  return async function handle(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const params = url.searchParams;
     const siteRequest = path.startsWith('/api/site/');
     if (!siteRequest && !/^\/(?:client|server|accounts)\//.test(path)) return env.ASSETS.fetch(request);
     if (env.PUBLIC_HOST && url.hostname !== env.PUBLIC_HOST) return json({ success: false }, 404);
-    if (siteRequest) return website(request, env, url);
+    if (siteRequest) return website(request, env, url, ctx);
     const db = env.DB;
     try {
       if (path === '/client/servers' && request.method === 'GET') {
