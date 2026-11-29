@@ -154,9 +154,23 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
       assert.equal(body.get('redirect_uri'), `${origin}/api/site/auth/callback`);
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body.get('code_verifier')));
       assert.equal(Buffer.from(digest).toString('base64url'), challenge);
-      return Response.json(body.get('code') === 'test-rejected' ? { error: 'incorrect_client_credentials' } : { access_token: token });
+      const code = body.get('code');
+      if (code === 'test-rejected') return Response.json({ error: 'incorrect_client_credentials' });
+      return Response.json({ access_token: code === 'test-accepted' ? token : `${token}.${code}` });
+    }
+    assert.equal(options.headers['X-GitHub-Api-Version'], '2026-03-10');
+    if (url.endsWith('/applications/example-client/token')) {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.Authorization, `Basic ${btoa('example-client:example-secret')}`);
+      const checkedToken = JSON.parse(options.body).access_token;
+      if (checkedToken === `${token}.test-fallback`) {
+        return Response.json({ app: { client_id: 'example-client' }, user: { id: '42', login: 'pilot' } });
+      }
+      assert.equal(checkedToken, `${token}.test-profile-failed`);
+      return Response.json({}, { status: 404 });
     }
     assert.equal(url, 'https://api.github.com/user');
+    if (options.headers.Authorization.startsWith(`Bearer ${token}.`)) return Response.json({}, { status: 403 });
     assert.equal(options.headers.Authorization, `Bearer ${token}`);
     return Response.json({ id: 42, login: 'pilot' });
   });
@@ -177,4 +191,13 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
   const rejected = await callback('test-rejected');
   assert.equal(rejected.headers.get('location'), '/?login=oauth_credentials#host');
   assert.equal(cookie(rejected, '__Host-eaststar_web'), undefined);
+
+  const fallback = await callback('test-fallback');
+  assert.equal(fallback.headers.get('location'), '/#host');
+  const fallbackSession = await request('/api/site/session', { headers: { Cookie: cookie(fallback, '__Host-eaststar_web') } });
+  assert.deepEqual(await fallbackSession.json(), { user: { login: 'pilot', canReview: true }, loginAvailable: true });
+
+  const profileFailed = await callback('test-profile-failed');
+  assert.equal(profileFailed.headers.get('location'), '/?login=oauth_profile&github_status=403%2F404#host');
+  assert.equal(cookie(profileFailed, '__Host-eaststar_web'), undefined);
 });

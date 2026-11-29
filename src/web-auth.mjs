@@ -7,6 +7,11 @@ const oauthLifetime = 600;
 const webSessionLifetime = 8 * 60 * 60;
 const webTokenPattern = /^[a-f0-9]{64}$/;
 const bearerPattern = /^[a-z\d._~+/\-]+=*$/i;
+const githubApiHeaders = {
+  Accept: 'application/vnd.github+json',
+  'User-Agent': 'EastStar-Website',
+  'X-GitHub-Api-Version': '2026-03-10'
+};
 const exchangeErrors = new Map([
   ['incorrect_client_credentials', 'oauth_credentials'],
   ['redirect_uri_mismatch', 'oauth_redirect'],
@@ -93,17 +98,41 @@ async function githubIdentity(env, code, verifier, origin) {
     fail(502, 'oauth_exchange', `github-invalid-token-${exchange.status}`);
   }
 
+  return githubAccount(env, token);
+}
+
+function validGithubAccount(user) {
+  const id = Number.isSafeInteger(user?.id) ? String(user.id) : user?.id;
+  return typeof id === 'string' && /^[1-9][0-9]{0,19}$/.test(id) && typeof user?.login === 'string' &&
+    /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(user.login) ? { id, login: user.login } : null;
+}
+
+async function githubAccount(env, token) {
   const response = await fetch('https://api.github.com/user', {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'EastStar-Website' },
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000)
-  }).catch(() => fail(502, 'oauth_profile'));
-  if (!response.ok) fail(502, 'oauth_profile');
-  const user = await response.json().catch(() => fail(502, 'oauth_profile'));
-  if (!user || typeof user !== 'object') fail(502, 'oauth_profile');
-  if (!Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== 'string' ||
-      !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(user.login)) fail(502, 'oauth_profile');
-  return user;
+    method: 'GET', headers: { ...githubApiHeaders, Authorization: `Bearer ${token}` },
+    redirect: 'manual', signal: AbortSignal.timeout(6000)
+  }).catch(() => null);
+  const account = response?.ok && validGithubAccount(await response.json().catch(() => null));
+  if (account) return account;
+  if (response?.status === 429 || (response?.status === 403 &&
+      (response.headers.has('Retry-After') || response.headers.get('X-RateLimit-Remaining') === '0'))) {
+    fail(502, 'oauth_profile', `${response.status}/0`);
+  }
+
+  const clientId = env.GITHUB_OAUTH_CLIENT_ID.trim();
+  const basic = btoa(`${clientId}:${env.GITHUB_OAUTH_CLIENT_SECRET.trim()}`);
+  const checked = await fetch(`https://api.github.com/applications/${encodeURIComponent(clientId)}/token`, {
+    method: 'POST',
+    headers: { ...githubApiHeaders, Authorization: `Basic ${basic}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ access_token: token }),
+    redirect: 'manual', signal: AbortSignal.timeout(6000)
+  }).catch(() => null);
+  if (checked?.ok) {
+    const authorization = await checked.json().catch(() => null);
+    const owner = authorization?.app?.client_id === clientId && validGithubAccount(authorization.user);
+    if (owner) return owner;
+  }
+  fail(502, 'oauth_profile', `${response?.status ?? 0}/${checked?.status ?? 0}`);
 }
 
 export async function completeWebLogin(request, env, url) {
@@ -140,6 +169,10 @@ export async function completeWebLogin(request, env, url) {
       const response = failed(error.code);
       response.headers.set('X-EastStar-OAuth-Stage', error.message);
       return response;
+    }
+    if (error instanceof ApiError && error.code === 'oauth_profile') {
+      const params = new URLSearchParams({ login: error.code, github_status: error.message });
+      return webRedirect(`/?${params}#host`, clear);
     }
     return failed(error instanceof ApiError ? error.code : phase);
   }
