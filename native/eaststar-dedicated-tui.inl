@@ -1,0 +1,258 @@
+#include "server/serverchathooks.h"
+#include "squirrel/squirrel.h"
+#include <atomic>
+#include <cmath>
+#include <deque>
+#include <limits>
+#include <mutex>
+#include <string_view>
+
+namespace
+{
+constexpr std::string_view chatPrefix = "\xEF\xBC\x9A";
+constexpr std::string_view tuiControl = "\x1e" "EASTSTAR-TUI\t";
+constexpr double averageSeconds = 60;
+std::mutex tuiInputMutex;
+std::deque<std::string> tuiInput;
+std::atomic<uint64_t> tuiBytesSent = 0;
+NET_SendToType originalTuiSendTo = nullptr;
+bool tuiRestartArmed = false;
+bool tuiRestartReadySent = false;
+double tuiRestartNotBefore = 0;
+
+void WriteTuiRecord(std::string_view payload)
+{
+	std::string line(tuiControl);
+	line.append(payload).push_back('\n');
+	DWORD written = 0;
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+}
+
+bool DedicatedTuiEnabled()
+{
+	return CommandLine()->CheckParm("-eaststar-tui") != nullptr;
+}
+
+int32_t __fastcall CountTuiUplink(
+	void* context, SOCKET socket, const void* data, int length, netadr_s* address, __int64 flags, bool encrypt)
+{
+	const int32_t sent = originalTuiSendTo(context, socket, data, length, address, flags, encrypt);
+	if (sent > 0)
+		tuiBytesSent.fetch_add(static_cast<uint64_t>(sent), std::memory_order_relaxed);
+	return sent;
+}
+
+void ReadTuiInput()
+{
+	const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+	std::string line;
+	char buffer[512];
+	DWORD read = 0;
+	while (ReadFile(input, buffer, sizeof(buffer), &read, nullptr) && read > 0)
+	{
+		for (DWORD index = 0; index < read; ++index)
+		{
+			if (buffer[index] != '\n')
+			{
+				if (line.size() <= 4096)
+					line.push_back(buffer[index]);
+				continue;
+			}
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			std::lock_guard lock(tuiInputMutex);
+			if (line.size() <= 4096 && tuiInput.size() < 256)
+				tuiInput.push_back(std::move(line));
+			line.clear();
+		}
+	}
+	std::lock_guard lock(tuiInputMutex);
+	tuiInput.emplace_back("quit");
+}
+
+void DispatchTuiInput(bool active)
+{
+	std::deque<std::string> pending;
+	{
+		std::lock_guard lock(tuiInputMutex);
+		pending.swap(tuiInput);
+	}
+	for (auto& line : pending)
+	{
+		if (line.starts_with(tuiControl))
+		{
+			const auto command = std::string_view(line).substr(tuiControl.size());
+			if (command == "restart_arm")
+				tuiRestartArmed = true;
+			else if (command == "restart_cancel")
+			{
+				tuiRestartArmed = tuiRestartReadySent = false;
+				tuiRestartNotBefore = 0;
+			}
+		}
+		else if (line.starts_with(chatPrefix))
+		{
+			const std::string_view message = std::string_view(line).substr(chatPrefix.size());
+			if (!active || message.empty() || message.size() > 254)
+			{
+				spdlog::warn("Server chat requires an active match and 1-254 UTF-8 bytes.");
+				continue;
+			}
+			ChatBroadcastMessage(-1, -1, line.c_str() + chatPrefix.size(), false, false, CustomMessageType::Chat);
+		}
+		else if (!line.empty())
+		{
+			line += '\n';
+			Cbuf_AddText(Cbuf_GetCurrentPlayer(), line.c_str(), cmd_source_t::kCommandSrcCode);
+		}
+	}
+}
+
+void PrintTuiCommands()
+{
+	std::string names;
+	auto* iterator = g_pCVar->FactoryInternalIterator();
+	for (iterator->SetFirst(); iterator->IsValid(); iterator->Next())
+	{
+		const auto* command = iterator->Get();
+		if (!command->IsFlagSet(FCVAR_HIDDEN) && !command->IsFlagSet(FCVAR_DEVELOPMENTONLY))
+		{
+			names.push_back(' ');
+			names += command->m_pszName;
+		}
+	}
+	delete iterator;
+	WriteTuiRecord("commands\t" + names);
+}
+
+void UpdateDedicatedTui(double now)
+{
+	static double lastSample = 0;
+	static uint32_t lastTick = 0;
+	static uint64_t lastBytes = 0;
+	static std::string lastMap;
+	struct TickSample { double time; uint32_t ticks; };
+	static std::deque<TickSample> samples;
+	const auto* presence = g_pServerPresence->GetActivePresence();
+	const bool active = presence && *g_pServerState == server_state_t::ss_active;
+	DispatchTuiInput(active);
+	if (!active)
+	{
+		if (lastSample != 0)
+		{
+			WriteTuiRecord("idle");
+			lastSample = 0;
+			samples.clear();
+		}
+		return;
+	}
+	const uint32_t tick = g_pGlobals->m_nTickCount;
+	const uint64_t bytes = tuiBytesSent.load(std::memory_order_relaxed);
+	if (lastSample == 0 || tick < lastTick || lastMap != presence->m_MapName)
+	{
+		if (lastSample != 0)
+			WriteTuiRecord("idle");
+		if (!tuiRestartReadySent && !lastMap.empty() && lastMap != presence->m_MapName)
+			tuiRestartNotBefore = 0;
+		samples.clear();
+		lastSample = now;
+		lastTick = tick;
+		lastBytes = bytes;
+		lastMap = presence->m_MapName;
+		PrintTuiCommands();
+		return;
+	}
+	const double elapsed = now - lastSample;
+	if (elapsed < 2.0)
+		return;
+	const auto* mode = g_pCVar->FindVar("mp_gamemode");
+	const auto* interval = g_pCVar->FindVar("base_tickinterval_mp");
+	const double tickInterval = interval ? interval->GetFloat() : 0;
+	std::string average = "-";
+	if (presence->m_iPlayerCount > 0)
+	{
+		samples.push_back({ now, tick });
+		const double windowStart = now - averageSeconds;
+		while (samples.size() > 1 && samples[1].time <= windowStart)
+			samples.pop_front();
+		if (samples.size() > 1 && samples.front().time <= windowStart)
+		{
+			const auto& before = samples[0];
+			const auto& after = samples[1];
+			const double startTicks = before.ticks + (after.ticks - before.ticks) *
+				(windowStart - before.time) / (after.time - before.time);
+			average = fmt::format("{:.6f}", (tick - startTicks) / averageSeconds);
+		}
+	}
+	else
+	{
+		samples.clear();
+	}
+	WriteTuiRecord(fmt::format("status\t{}\t{}\t{}\t{}\t{:.6f}\t{:.3f}",
+		mode && *mode->GetString() ? mode->GetString() : presence->m_PlaylistName,
+		presence->m_iPlayerCount, presence->m_iMaxPlayers, average, tickInterval > 0 ? 1.0 / tickInterval : 0.0,
+		(bytes - lastBytes) * 8.0 / elapsed / 1000000.0));
+	lastSample = now;
+	lastTick = tick;
+	lastBytes = bytes;
+}
+}
+
+ADD_SQFUNC("void", NSEastStarTuiMatchClock, "float elapsed, float duration", "", ScriptContext::SERVER)
+{
+	if (!DedicatedTuiEnabled())
+		return SQRESULT_NULL;
+
+	const double elapsed = g_pSquirrel[context]->getfloat(sqvm, 1);
+	const double duration = g_pSquirrel[context]->getfloat(sqvm, 2);
+	static int lastElapsed = 0;
+	static int lastDuration = 0;
+	int durationSeconds = 0;
+	int elapsedSeconds = 0;
+	if (std::isfinite(elapsed) && duration >= 1 && duration < (std::numeric_limits<int>::max)())
+	{
+		durationSeconds = static_cast<int>(std::lround(duration));
+		elapsedSeconds = static_cast<int>(std::clamp(elapsed, 0.0, duration));
+	}
+	if (elapsedSeconds != lastElapsed || durationSeconds != lastDuration)
+	{
+		WriteTuiRecord(fmt::format("progress\t{}\t{}", elapsedSeconds, durationSeconds));
+		lastElapsed = elapsedSeconds;
+		lastDuration = durationSeconds;
+	}
+	return SQRESULT_NULL;
+}
+
+ADD_SQFUNC("bool", NSEastStarRestartArmed, "", "", ScriptContext::SERVER)
+{
+	g_pSquirrel[context]->pushbool(sqvm, tuiRestartArmed);
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("bool", NSEastStarRestartBeginWarning, "int seconds", "", ScriptContext::SERVER)
+{
+	const bool show = tuiRestartArmed && tuiRestartNotBefore == 0;
+	if (show)
+	{
+		const int seconds = g_pSquirrel[context]->getinteger(sqvm, 1);
+		tuiRestartNotBefore = Plat_FloatTime() + seconds;
+	}
+	g_pSquirrel[context]->pushbool(sqvm, show);
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("void", NSEastStarRestartMatchSettled, "", "", ScriptContext::SERVER)
+{
+	if (tuiRestartArmed && !tuiRestartReadySent && tuiRestartNotBefore > 0 && Plat_FloatTime() >= tuiRestartNotBefore)
+	{
+		tuiRestartReadySent = true;
+		WriteTuiRecord("restart_ready");
+	}
+	return SQRESULT_NULL;
+}
+
+ADD_SQFUNC("bool", NSEastStarRestartWaitingForWarning, "", "", ScriptContext::SERVER)
+{
+	g_pSquirrel[context]->pushbool(sqvm, tuiRestartArmed && Plat_FloatTime() < tuiRestartNotBefore);
+	return SQRESULT_NOTNULL;
+}

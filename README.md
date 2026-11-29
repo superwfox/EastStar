@@ -6,7 +6,7 @@ EastStar 将 Northstar 主服接入 Cloudflare Pages 和 D1。客户端用 Pages
 
 EastStar 是基于 [R2Northstar/Northstar](https://github.com/R2Northstar/Northstar) 的独立社区项目。客户端和游戏服补丁基于 [`v1.31.16`](https://github.com/R2Northstar/Northstar/releases/tag/v1.31.16)，构建时从上游获取源码。补丁所在仓库保留了 [Northstar 的版权声明和 MIT 许可](src/upstream/LICENSE-Northstar.txt)。通过上游流程打包时，发行包中的 `R2Northstar/LEGAL.txt` 会保留 Northstar 和相关第三方组件的许可声明。
 
-新玩家的默认存档来自 [R2Northstar/Atlas](https://github.com/R2Northstar/Atlas) 的 `placeholder_playerdata.pdata`，来自提交 `0b5733298018278f436be368096e2dad60fa4164`。对应的 [Atlas 版权声明和 MIT 许可](src/upstream/LICENSE-Atlas.txt) 随本仓库保存。
+新玩家的默认存档来自 [R2Northstar/Atlas](https://github.com/R2Northstar/Atlas) 的 `placeholder_playerdata.pdata`，来自提交 `0b5733298018278f436be368096e2dad60fa4164`。EastStar 为这份默认存档设置 5000 购买点数，已有存档继续使用已保存的余额。对应的 [Atlas 版权声明和 MIT 许可](src/upstream/LICENSE-Atlas.txt) 随本仓库保存。
 
 ## 准备游戏客户端和游戏服
 
@@ -20,9 +20,17 @@ node scripts/prepare-upstream.mjs --origin https://master.example.org
 
 设置仓库变量 `EASTSTAR_MASTER_ORIGIN` 后，推送原生补丁或打包配置到 `main` 会自动运行 **Build EastStar LTS package**，也可以从该分支手动运行。Actions 的 Artifacts 提供 `EastStar.release.v1.31.16.zip` 和 `SHA256SUMS` 两个独立下载，均保留原文件格式。需要公开分发时，可把两个文件发到 Releases。名单更新直接发布到 Pages。
 
-同一个 LTS ZIP 包含两种启动入口。玩家运行 `NorthstarLauncher.exe`，服主运行 `EastStarDedicatedServerStart.bat`。
+解压 LTS ZIP 到游戏目录后，玩家双击金黄色图标的 `EastStarClient.exe`，也可使用同目录下的 `EastStar Client.lnk`。服主运行 `EastStarDedicatedServerStart.bat`。
+
+在同一台电脑上同时运行专用服和客户端时，可在客户端目录运行 `.\NorthstarLauncher.exe -multiple`。如果从 Steam 或 EA App 启动客户端，在原有的游戏启动参数后追加 `-multiple`。
 
 服主首次双击 BAT 时粘贴维护者提供的开服码，格式为 `ID:端口:Key`，端口需与审核名单一致。启动器把凭据保存到游戏根目录的 `token.json`，之后双击会选择下一条空闲记录。所有记录都在使用时，可输入另一台专用服的开服码。`token.json` 是本机明文配置，请与服主密钥一起保管。游戏服进程内执行验票和取档。
+
+专用服终端上方显示 Northstar 原配色日志，可用鼠标滚轮或 `Page Up` 和 `Page Down` 翻阅。带分隔线的 ChatBar 位于日志下方，可执行控制台命令，用 `Tab` 或 `Shift+Tab` 循环补全命令名。输入全角 `：` 加正文，回车向游戏内所有玩家广播。`Ctrl+C` 正常关服。
+
+ChatBar 下方右对齐显示中文游戏模式、人数/上限、最近 60 秒平均 TPS、游戏 UDP 上行速率和游戏进度。进度读取对局时钟，回合制显示当前回合，等待开局或无计时的模式显示 `--:-- / --:--`。第三方模式没有对应翻译时显示其原始名称。目标 TPS 来自服务器加载配置后的 `base_tickinterval_mp`。低 TPS 自动重启默认关闭，可在 ChatBar 输入 `/config`，按 `Enter` 切换，按 `Esc` 返回。设置保存在对应端口的 `eaststar-dedicated-<端口>.cfg`。
+
+启用后，最近 60 秒的平均 TPS 达到或低于目标的 90% 才预约重启。游戏 Mod 在预计局末 15 秒内显示公告，比分提前结束时在结算阶段补发。启动器等公告至少显示 15 秒且本局结算完毕后正常关服，并沿用同一配置重新启动。
 
 在 Windows 上，把 LTS ZIP 放到桌面，从 Titanfall 2 游戏根目录运行 `scripts/prepare-dedicated.ps1` 的完整路径。脚本按专用服资源清单生成桌面的 `EastStar-Dedicated-Slim`，默认监听 UDP `37015`，可通过 `-Port` 修改。原游戏文件留在安装目录。 [Northstar 专用服精简清单](https://github.com/pg9182/northstar-dedicated#reducing-the-size)
 

@@ -1,6 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $tokenPath = Join-Path $PSScriptRoot 'token.json'
 $launcher = Join-Path $PSScriptRoot 'NorthstarLauncher.exe'
+$tuiSource = Join-Path $PSScriptRoot 'EastStarDedicatedServerStart.cs'
+if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'NorthstarLauncher.exe is missing.' }
+Add-Type -TypeDefinition (Get-Content -LiteralPath $tuiSource -Raw -Encoding utf8)
 
 function Get-LaunchLock([string]$Name) {
     $mutex = [Threading.Mutex]::new($false, "Local\EastStarDedicated-$Name")
@@ -32,7 +35,6 @@ if (!$configLock) { throw 'Another EastStar launch is being configured. Try agai
 $portLock = $null
 try {
     try {
-        if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'NorthstarLauncher.exe is missing.' }
         $tokens = @()
         if (Test-Path -LiteralPath $tokenPath) {
             try {
@@ -85,22 +87,12 @@ try {
             Move-Item -LiteralPath $temporary -Destination $tokenPath -Force
         }
 
-        $env:EASTSTAR_SERVER_ID = $selected.id
-        $env:EASTSTAR_SERVER_KEY = $selected.key
-        try {
-            Write-Host "Starting EastStar dedicated server on UDP $($selected.port)."
-            $process = Start-Process -FilePath $launcher -WorkingDirectory $PSScriptRoot `
-                -ArgumentList @('-dedicated', '-multiple', '-port', [string]$selected.port) -NoNewWindow -PassThru
-        } finally {
-            Remove-Item Env:EASTSTAR_SERVER_ID,Env:EASTSTAR_SERVER_KEY -ErrorAction SilentlyContinue
-        }
     } finally {
         $configLock.ReleaseMutex()
         $configLock.Dispose()
     }
 
-    $process.WaitForExit()
-    exit $process.ExitCode
+    exit ([EastStarDedicatedTui]::Run($launcher, $PSScriptRoot, $selected.id, $selected.key, [int]$selected.port))
 } finally {
     if ($portLock) {
         $portLock.ReleaseMutex()

@@ -27,8 +27,11 @@ const registryModule = (await read('src/registry.mjs')).replaceAll('export funct
 const masterModule = (await read('src/master.mjs'))
   .replace("import { isPublicIPv4 } from './registry.mjs';", '')
   .replace('export function createMaster(', 'function createMaster(');
-const starter = (await read('src/upstream/default-pdata.base64')).trim();
-if (Buffer.from(starter, 'base64').length !== 56306) throw new Error('Unexpected upstream starter pdata');
+const starterPdata = Buffer.from((await read('src/upstream/default-pdata.base64')).trim(), 'base64');
+if (starterPdata.length !== 56306 || starterPdata.readUInt32LE(0) !== 231) throw new Error('Unexpected upstream starter pdata');
+// Version 231 stores credits as the fifth 32-bit field in the persistence schema.
+starterPdata.writeInt32LE(5000, 16);
+const starter = starterPdata.toString('base64');
 
 await mkdir(new URL('dist/', root), { recursive: true });
 await writeFile(new URL('dist/_worker.js', root), `${registryModule}\n${masterModule}\nexport default { fetch: createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)}) };\n`);

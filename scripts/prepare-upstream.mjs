@@ -30,10 +30,16 @@ if (verify) {
   console.log(`EastStar patches apply to Northstar ${tag} (${commit}).`);
 } else {
   copyFileSync(join(root, 'native', 'eaststar.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar.inl'));
+  copyFileSync(join(root, 'native', 'eaststar-dedicated-tui.inl'), join(target, 'launcher', 'primedev', 'dedicated', 'eaststar-dedicated-tui.inl'));
+  const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
+  copyFileSync(join(root, 'native', 'eaststar_dedicated_restart.nut'), join(serverScripts, 'eaststar_dedicated_restart.nut'));
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
   mkdirSync(vguiDir, { recursive: true });
   copyFileSync(join(root, 'native', 'eaststar_welcome.vtf'), join(vguiDir, 'eaststar_welcome.vtf'));
-  for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1']) {
+  copyFileSync(join(root, 'native', 'eaststar_client.ico'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.ico'));
+  copyFileSync(join(root, 'native', 'eaststar_client.cpp'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.cpp'));
+  copyFileSync(join(root, 'native', 'EastStar Client.lnk'), join(target, 'nix', 'EastStarClient.lnk'));
+  for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs']) {
     copyFileSync(join(root, 'scripts', file), join(target, 'nix', file));
   }
   for (const path of ['mods/Northstar.Client/mod/cfg/autoexec_ns_client.cfg', 'mods/Northstar.CustomServers/mod/cfg/autoexec_ns_server.cfg']) {

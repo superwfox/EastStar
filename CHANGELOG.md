@@ -5,12 +5,16 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Changed
+- EastStar 主服为没有存档的新玩家提供 5000 购买点数，适用于客户端本地大厅和专用服。
 - **主界面标题区与 Mod 选单定制调整（[`native/northstar-menu-v1.31.16.patch`](native/northstar-menu-v1.31.16.patch)）**
   - [`main.menu`](native/northstar-menu-v1.31.16.patch)、[`menu_main.nut`](native/northstar-menu-v1.31.16.patch) 与 [`menu_ns_setversionlabel.nut`](native/northstar-menu-v1.31.16.patch)：移除主菜单 `+ NORTHSTAR` 副标题（`TrialLabel`）和蓝紫色两行版本号（`NSVersion`），将 `480x120` 的 `EastStarLogo` 对齐到原商标数字「2」正下方。
   - [`modlist.menu`](native/northstar-menu-v1.31.16.patch) 与 [`menu_ns_modmenu.nut`](native/northstar-menu-v1.31.16.patch)：将 `Core` / `Launcher` 具体版本信息移至 Mod 选单（`ModListMenu` 右上角 `EastStarVersionLabel`）展示。
   - 首页通过底栏进入 Mod 列表，Mod 配置入口移至列表底栏。主菜单显示时注册手柄的 `BUTTON_START`（三条横线菜单键），离开主菜单时解除绑定。
 
 ### Added
+- LTS 增加 `EastStarClient.exe` 和 `EastStar Client.lnk`。客户端入口使用提供的 EastStar 图标，并带上 EastStar 菜单和多实例参数。
+- 专用服 BAT 打开终端界面。日志支持鼠标滚轮和翻页键，ChatBar 支持 Tab 补全、以 `：` 开头广播聊天，以及通过 `/config` 修改当前端口的重启设置。启用后，最近 60 秒平均 TPS 降至配置目标的 90% 时预约重启，并由游戏 Mod 在局末发出公告、等结算完成后关服重启。
+- 专用服终端保留 Northstar 日志配色，状态栏右对齐，游戏进度使用对局或回合的实际计时。
 - **新增 EastStar 定制欢迎公告弹窗与自定义 VGUI Banner 图片资产**
   - **图片资产与构建集成（[`native/eaststar_welcome.vtf`](native/eaststar_welcome.vtf)、[`scripts/prepare-upstream.mjs`](scripts/prepare-upstream.mjs)）**：
     - 将用户提供的 EastStar Banner（PNG）编码为 `1024x256` 的 Titanfall 2 VTF v7.5，并保留 Alpha 通道（DXT5 + 11 级 mipmaps + 16x16 DXT1 缩略图，[`native/eaststar_welcome.vtf`](native/eaststar_welcome.vtf)，SHA-256: `1299693559A634927A27B348817E4E0026721B65DC312166AC3F57CB3749283F`），并在 [`scripts/prepare-upstream.mjs`](scripts/prepare-upstream.mjs) 中自动复制至 `mods/Northstar.Client/mod/materials/vgui/eaststar_welcome.vtf`，配套材质 [`eaststar_welcome.vmt`](native/northstar-menu-v1.31.16.patch)。
@@ -32,6 +36,7 @@ All notable changes to EastStar will be documented in this file.
     - [`_menus.nut`](native/northstar-menu-v1.31.16.patch)：在 `OpenMenuWrapper` 打开 `InboxFrontMenu` 时记录 `PlayerRandomUnlock_GetTotal( GetUIPlayer() )`（在 `UICodeCallback_LevelInit` 重置状态），待玩家打开全部随机礼包并在 `CloseMenuWrapper` 关闭 `InboxFrontMenu`（打开前计数 `> 0` 且关闭时剩余 `== 0`）后触发一次 `NSEastStarSyncLocalInbox()`。
 
 ### Fixed
+- 主菜单在旧版界面资源缺少 `ServiceStatus` 或 `WhatsNew` 时继续完成初始化，后续底栏信号可以正常注册。
 - 补齐 [`eaststar_welcome.vmt`](native/northstar-menu-v1.31.16.patch) 的 VGUI 材质定义，使主菜单能引用现有的透明 Banner 贴图。
 - 欢迎弹窗使用与「啟用個人進度」相同的布局、插画和原生「确定」按钮。简体兼容 Mod 适配了原生公告的字号。
 - 启动时预载 EastStar 模式，首次点击「啓動 EastStar」直接认证。EA / Pages 认证和连接大厅共用同一个原生「正在连线」弹窗。官方多人、边境防御与 EastStar 之间的模式切换仍在同一进程内执行。

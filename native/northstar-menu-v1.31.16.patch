@@ -1739,7 +1739,7 @@ index eb7ae2e..ac73788 100644
  }
  
 diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
-index a1e4b83..b867b6a 100644
+index a1e4b83..57a6adb 100644
 --- a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
 +++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
 @@ -11,6 +11,14 @@ global bool isOnMainMenu = false
@@ -1766,6 +1766,17 @@ index a1e4b83..b867b6a 100644
  } file
  
  const DEBUG_PERMISSIONS = false
+@@ -56,8 +66,8 @@ void function InitMainMenuPanel()
+ 	AddEventHandlerToButtonClass( file.menu, "SpotlightButtonClass", UIE_CLICK, SpotlightButton_Activate )
+ 
+ 	file.activeProfile = Hud_GetChild( file.panel, "ActiveProfile" )
+-	file.serviceStatus = Hud_GetRui( Hud_GetChild( file.panel, "ServiceStatus" ) )
+-	file.whatsNew = Hud_GetRui( Hud_GetChild( file.panel, "WhatsNew" ) )
++	file.serviceStatus = Hud_HasChild( file.panel, "ServiceStatus" ) ? Hud_GetRui( Hud_GetChild( file.panel, "ServiceStatus" ) ) : null
++	file.whatsNew = Hud_HasChild( file.panel, "WhatsNew" ) ? Hud_GetRui( Hud_GetChild( file.panel, "WhatsNew" ) ) : null
+ 
+ 	ComboStruct comboStruct = ComboButtons_Create( file.panel )
+ 
 @@ -81,19 +91,28 @@ void function InitMainMenuPanel()
  	headerIndex++
  	buttonIndex = 0
@@ -1867,7 +1878,34 @@ index a1e4b83..b867b6a 100644
  	Signal( uiGlobal.signalDummy, "EndShowMainMenuPanel" )
  }
  
-@@ -566,6 +601,12 @@ void function TryUnlockNorthstarButton()
+@@ -247,7 +282,8 @@ void function UpdatePlayButton( var button )
+ 	{
+ 		if ( !Hud_IsFocused( button ) )
+ 		{
+-			RuiSetBool( file.serviceStatus, "isVisible", false )
++			if ( file.serviceStatus != null )
++				RuiSetBool( file.serviceStatus, "isVisible", false )
+ 			WaitFrame()
+ 			continue
+ 		}
+@@ -506,10 +542,12 @@ void function UpdatePlayButton( var button )
+ 		else if ( message == "" )
+ 			message = GetConVarString( "rspn_motd" )
+ 
+-		RuiSetString( file.serviceStatus, "messageText", message )
+-
+-		isMessageVisible = message != "" ? true : false
+-		RuiSetBool( file.serviceStatus, "isVisible", isMessageVisible )
++		if ( file.serviceStatus != null )
++		{
++			RuiSetString( file.serviceStatus, "messageText", message )
++			isMessageVisible = message != "" ? true : false
++			RuiSetBool( file.serviceStatus, "isVisible", isMessageVisible )
++		}
+ 
+ 		WaitFrame()
+ 		// wait 2
+@@ -566,6 +604,12 @@ void function TryUnlockNorthstarButton()
  
  void function OnPlayFDButton_Activate( var button )
  {
@@ -1880,7 +1918,7 @@ index a1e4b83..b867b6a 100644
  	if ( file.mpButtonActivateFunc == null )
  		printt( "file.mpButtonActivateFunc is null" )
  
-@@ -579,34 +620,172 @@ void function OnPlayFDButton_Activate( var button )
+@@ -579,34 +623,172 @@ void function OnPlayFDButton_Activate( var button )
  
  void function OnPlayNSButton_Activate( var button )
  {
@@ -1900,7 +1938,7 @@ index a1e4b83..b867b6a 100644
  
 -void function TryAuthWithLocalServer()
 +void function SelectEastStarMenuTarget( int target )
- {
++{
 +	if ( file.switchingMode || IsConnected() || GetTopNonDialogMenu() != file.menu )
 +		return
 +
@@ -2031,7 +2069,7 @@ index a1e4b83..b867b6a 100644
 +}
 +
 +void function TryAuthWithLocalServer( bool authenticateEastStar = false )
-+{
+ {
 +	file.stopNSLocalAuth = false
  	DialogData dialogData
  	dialogData.showSpinner = true
@@ -2061,7 +2099,7 @@ index a1e4b83..b867b6a 100644
  	}
  
  	if ( NSWasAuthSuccessful() )
-@@ -643,6 +822,12 @@ void function CancelNSLocalAuth()
+@@ -643,6 +825,12 @@ void function CancelNSLocalAuth()
  
  void function OnPlayMPButton_Activate( var button )
  {
@@ -2073,4 +2111,200 @@ index a1e4b83..b867b6a 100644
 +
  	if ( file.mpButtonActivateFunc == null )
  		printt( "file.mpButtonActivateFunc is null" )
+ 
+@@ -919,6 +1107,9 @@ void function UpdateCustomMainMenuPromosThreaded()
+ 
+ void function UpdateWhatsNewData()
+ {
++	if ( file.whatsNew == null )
++		return
++
+ 	// file.promoData.newInfo_ImageIndex
+ 	// RuiSetString( file.whatsNew, "line1Text", "`2%$rui/menu/main_menu/whats_new_bulletpoint%`0 Updated Live Fire
+ 	// Maps!\n`2%$rui/menu/main_menu/whats_new_bulletpoint%`0 Prime Titans`0 in the
+diff --git a/launcher/primedev/dedicated/dedicated.cpp b/launcher/primedev/dedicated/dedicated.cpp
+index 1dfac97..76c978b 100644
+--- a/launcher/primedev/dedicated/dedicated.cpp
++++ b/launcher/primedev/dedicated/dedicated.cpp
+@@ -7,6 +7,7 @@
+ #include "server/auth/serverauthentication.h"
+ #include "masterserver/masterserver.h"
+ #include "util/printcommands.h"
++#include "eaststar-dedicated-tui.inl"
+ 
+ bool IsDedicatedServer()
+ {
+@@ -57,10 +58,18 @@ void RunServer(CDedicatedExports* dedicated)
+ 	Cbuf_Execute();
+ 
+ 	// main loop
+-	double frameTitle = 0;
++	const bool tui = DedicatedTuiEnabled();
++	if (tui)
++	{
++		originalTuiSendTo = NET_SendTo;
++		if (originalTuiSendTo)
++			HookAttach(&(PVOID&)originalTuiSendTo, (PVOID)CountTuiUplink);
++	}
+ 	while (g_pEngine->m_nQuitting == EngineQuitState::QUIT_NOTQUITTING)
+ 	{
+ 		double frameStart = Plat_FloatTime();
++		if (tui)
++			UpdateDedicatedTui(frameStart);
+ 		g_pEngine->Frame();
+ 
+ 		std::this_thread::sleep_for(
+@@ -88,6 +97,11 @@ HANDLE consoleInputThreadHandle = NULL;
+ DWORD WINAPI ConsoleInputThread(PVOID pThreadParameter)
+ {
+ 	NOTE_UNUSED(pThreadParameter);
++	if (DedicatedTuiEnabled())
++	{
++		ReadTuiInput();
++		return 0;
++	}
+ 
+ 	while (!g_pEngine || !g_pHostState || g_pHostState->m_iCurrentState != HostState_t::HS_RUN)
+ 		Sleep(1000);
+diff --git a/launcher/primedev/logging/logging.cpp b/launcher/primedev/logging/logging.cpp
+index 0568822..845b0ed 100644
+--- a/launcher/primedev/logging/logging.cpp
++++ b/launcher/primedev/logging/logging.cpp
+@@ -105,6 +105,12 @@ void ExternalConsoleSink::custom_sink_it_(const custom_log_msg& msg)
+ 	}
+ 	// print the string to the console - this is definitely bad i think
+ 	HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
++	if (GetFileType(handle) == FILE_TYPE_PIPE)
++	{
++		DWORD written = 0;
++		WriteFile(handle, out.data(), static_cast<DWORD>(out.size()), &written, nullptr);
++		return;
++	}
+ 	auto ignored = WriteConsoleA(handle, out.c_str(), (DWORD)std::strlen(out.c_str()), nullptr, nullptr);
+ 	(void)ignored;
+ }
+@@ -122,6 +128,9 @@ void CustomSink::custom_log(const custom_log_msg& msg)
+ 
+ void InitialiseConsole()
+ {
++	if (strstr(GetCommandLineA(), "-eaststar-tui"))
++		return;
++
+ 	if (strstr(GetCommandLineA(), "-noallocconsole"))
+ 	{
+ 		FreeConsole();
+diff --git a/launcher/primedev/server/serverpresence.h b/launcher/primedev/server/serverpresence.h
+index 62254d6..8fa7ce9 100644
+--- a/launcher/primedev/server/serverpresence.h
++++ b/launcher/primedev/server/serverpresence.h
+@@ -76,6 +76,7 @@ public:
+ 	void CreatePresence();
+ 	void DestroyPresence();
+ 	void RunFrame(double flCurrentTime);
++	const ServerPresence* GetActivePresence() const { return m_bHasPresence ? &m_ServerPresence : nullptr; }
+ 
+ 	void SetPort(const int iPort);
+ 
+diff --git a/mods/Northstar.CustomServers/mod.json b/mods/Northstar.CustomServers/mod.json
+index be1a2f3..e13cfbf 100644
+--- a/mods/Northstar.CustomServers/mod.json
++++ b/mods/Northstar.CustomServers/mod.json
+@@ -57,6 +57,10 @@
+ 		}
+ 	],
+ 	"Scripts": [
++		{
++			"Path": "eaststar_dedicated_restart.nut",
++			"RunOn": "SERVER && MP"
++		},
+ 		{
+ 			"Path": "_custom_codecallbacks.gnut",
+ 			"RunOn": "SERVER"
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
+index f981bb9..a1b758d 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
+@@ -429,6 +429,21 @@ void function GameStateEnter_Playing_Threaded()
+ 		else
+ 			endTime = expect float( GetServerVar( "gameEndTime" ) )
+ 
++		if ( file.timerBased && !IsLobby() )
++		{
++			float startTime = expect float( GetServerVar( IsRoundBased() ? "roundStartTime" : "gameStartTime" ) )
++			if ( startTime > 0.0 )
++				NSEastStarTuiMatchClock( Time() - startTime, endTime - startTime )
++		}
++		else
++			NSEastStarTuiMatchClock( 0.0, 0.0 )
++
++		float remaining = endTime - Time()
++		if ( file.timerBased && !IsRoundBased() && ( !file.switchSidesBased || file.hasSwitchedSides ) &&
++		     remaining > 0.0 && remaining <= 15.0 && NSEastStarRestartArmed() &&
++		     ( !file.suddenDeathBased || GetWinningTeamWithFFASupport() != TEAM_UNASSIGNED ) )
++			EastStarDedicated_WarnRestart()
++
+ 		// time's up!
+ 		if ( Time() >= endTime && file.timerBased )
+ 		{
+@@ -448,6 +463,7 @@ void function GameStateEnter_Playing_Threaded()
+ 
+ 		WaitFrame()
+ 	}
++	NSEastStarTuiMatchClock( 0.0, 0.0 )
+ }
+ 
+ /*
+@@ -473,6 +489,8 @@ void function GameStateEnter_WinnerDetermined_Threaded()
+ {
+ 	// do win announcement
+ 	int winningTeam = GetWinningTeamWithFFASupport()
++	if ( !IsRoundBased() || ( winningTeam != TEAM_UNASSIGNED && GameRules_GetTeamScore( winningTeam ) >= GameMode_GetRoundScoreLimit( GAMETYPE ) ) )
++		EastStarDedicated_WarnRestart()
+ 
+ 	DialoguePlayWinnerDetermined() // play a faction dialogue when winner is determined
+ 
+@@ -766,6 +784,7 @@ void function GameStateEnter_SuddenDeath()
+ 
+ void function GameStateEnter_Postmatch()
+ {
++	EastStarDedicated_WarnRestart()
+ 	foreach ( entity player in GetPlayerArray() )
+ 	{
+ 		player.FreezeControlsOnServer()
+@@ -779,6 +798,9 @@ void function GameStateEnter_Postmatch_Threaded()
+ {
+ 	wait GAME_POSTMATCH_LENGTH
+ 
++	EastStarDedicated_WaitForRestartWarning()
++	if ( !IsLobby() )
++		NSEastStarRestartMatchSettled()
+ 	GameRules_EndMatch()
+ }
+ 
+diff --git a/launcher/primedev/primelauncher/resources.rc b/launcher/primedev/primelauncher/resources.rc
+index 5822213..ca2a147 100644
+--- a/launcher/primedev/primelauncher/resources.rc
++++ b/launcher/primedev/primelauncher/resources.rc
+@@ -58,7 +58,7 @@ END
+ #if USE_LGBT_LOGO == 1
+ IDI_ICON1               ICON                    "ns_lgbt_icon.ico"
+ #else
+-IDI_ICON1               ICON                    "ns_icon.ico"
++IDI_ICON1               ICON                    "eaststar_client.ico"
+ #endif    // USE_LGBT_LOGO
+ 
+ /////////////////////////////////////////////////////////////////////////////
+diff --git a/launcher/primedev/primelauncher/CMakeLists.txt b/launcher/primedev/primelauncher/CMakeLists.txt
+index f36781a..67c3a77 100644
+--- a/launcher/primedev/primelauncher/CMakeLists.txt
++++ b/launcher/primedev/primelauncher/CMakeLists.txt
+@@ -1,6 +1,9 @@
+ # NorthstarLauncher
+ 
+ add_executable(NorthstarLauncher "main.cpp" "resources.rc")
++add_executable(EastStarClient WIN32 "eaststar_client.cpp" "resources.rc")
++target_link_libraries(EastStarClient PRIVATE user32.lib)
++set_target_properties(EastStarClient PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${NS_BINARY_DIR})
+ 
+ target_compile_definitions(NorthstarLauncher PRIVATE UNICODE _UNICODE)
  

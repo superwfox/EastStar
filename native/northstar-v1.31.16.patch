@@ -888,16 +888,20 @@ index b5176e9..b11471c 100644
 diff --git a/nix/northstar-release.nix b/nix/northstar-release.nix
 --- a/nix/northstar-release.nix
 +++ b/nix/northstar-release.nix
-@@ -19,4 +19,5 @@
+@@ -19,4 +19,7 @@
      fileset = lib.fileset.unions [
        ../nix/LEGAL.txt
 -      ../nix/r2ds.bat
 +      ../nix/EastStarDedicatedServerStart.bat
 +      ../nix/EastStarDedicatedServerStart.ps1
++      ../nix/EastStarDedicatedServerStart.cs
++      ../nix/EastStarClient.lnk
      ];
-@@ -43,3 +44,4 @@
+@@ -43,3 +46,6 @@
      cp -r $src/LEGAL.txt $out/R2Northstar/LEGAL.txt
 -    cp -r $src/r2ds.bat $out/r2ds.bat
 +    cp -r $src/EastStarDedicatedServerStart.bat $out/
 +    cp -r $src/EastStarDedicatedServerStart.ps1 $out/
++    cp -r $src/EastStarDedicatedServerStart.cs $out/
++    cp $src/EastStarClient.lnk "$out/EastStar Client.lnk"
    '';
