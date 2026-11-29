@@ -9,6 +9,8 @@ on:
       - 'native/**'
       - 'package.json'
       - 'scripts/EastStarDedicatedServerStart.*'
+      - 'scripts/prepare-dedicated.ps1'
+      - 'scripts/sweep.*'
       - 'scripts/prepare-upstream.mjs'
   workflow_dispatch:
 

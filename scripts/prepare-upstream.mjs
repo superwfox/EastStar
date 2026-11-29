@@ -23,7 +23,7 @@ const gitOptions = process.platform === 'win32' ? ['-c', 'http.sslBackend=openss
 const git = (cwd, ...params) => execFileSync('git', [...gitOptions, ...params], { cwd, encoding: 'utf8' });
 git(root, 'clone', '--depth', '1', '--branch', tag, '--single-branch', 'https://github.com/R2Northstar/Northstar.git', target);
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
-for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch']) {
+for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch', 'northstar-install-v1.31.16.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {
@@ -31,6 +31,7 @@ if (verify) {
 } else {
   copyFileSync(join(root, 'native', 'eaststar.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar.inl'));
   copyFileSync(join(root, 'native', 'eaststar-dedicated-tui.inl'), join(target, 'launcher', 'primedev', 'dedicated', 'eaststar-dedicated-tui.inl'));
+  copyFileSync(join(root, 'native', 'eaststar-install.h'), join(target, 'launcher', 'primedev', 'config', 'eaststar-install.h'));
   const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
   copyFileSync(join(root, 'native', 'eaststar_dedicated_restart.nut'), join(serverScripts, 'eaststar_dedicated_restart.nut'));
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
@@ -39,7 +40,8 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar_client.ico'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.ico'));
   copyFileSync(join(root, 'native', 'eaststar_client.cpp'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.cpp'));
   copyFileSync(join(root, 'native', 'EastStar Client.lnk'), join(target, 'nix', 'EastStarClient.lnk'));
-  for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs']) {
+  for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs',
+    'prepare-dedicated.ps1', 'sweep.bat', 'sweep.ps1']) {
     copyFileSync(join(root, 'scripts', file), join(target, 'nix', file));
   }
   for (const path of ['mods/Northstar.Client/mod/cfg/autoexec_ns_client.cfg', 'mods/Northstar.CustomServers/mod/cfg/autoexec_ns_server.cfg']) {

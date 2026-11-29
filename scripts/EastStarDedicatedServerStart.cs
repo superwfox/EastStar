@@ -105,7 +105,7 @@ public sealed class EastStarDedicatedTui
         start.EnvironmentVariables["EASTSTAR_SERVER_KEY"] = key;
 
         configPath = Path.Combine(directory, "eaststar-dedicated-" + port + ".cfg");
-        restartOnLowTps = File.Exists(configPath) && File.ReadAllText(configPath).Trim() == "low_tps_restart=1";
+        restartOnLowTps = !File.Exists(configPath) || File.ReadAllText(configPath).Trim() == "low_tps_restart=1";
         AddLine("Starting EastStar dedicated server on UDP " + port + ".");
         int code;
         do

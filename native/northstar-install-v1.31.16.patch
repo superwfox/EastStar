@@ -1,0 +1,254 @@
+diff --git a/launcher/primedev/config/profile.cpp b/launcher/primedev/config/profile.cpp
+index f1d3f81..9bd2ff5 100644
+--- a/launcher/primedev/config/profile.cpp
++++ b/launcher/primedev/config/profile.cpp
+@@ -1,4 +1,5 @@
+ #include "config/profile.h"
++#include "config/eaststar-install.h"
+ #include "dedicated/dedicated.h"
+ #include <string>
+ 
+@@ -30,7 +31,7 @@ void InitialiseNorthstarPrefix()
+ 	}
+ 	else
+ 	{
+-		NORTHSTAR_FOLDER_PREFIX = "R2Northstar";
++		NORTHSTAR_FOLDER_PREFIX = EastStarInstall::DefaultProfile();
+ 	}
+ 
+ 	// set the console title to show the current profile
+diff --git a/launcher/primedev/core/hooks.cpp b/launcher/primedev/core/hooks.cpp
+index 458d892..13bd708 100644
+--- a/launcher/primedev/core/hooks.cpp
++++ b/launcher/primedev/core/hooks.cpp
+@@ -1,4 +1,5 @@
+ #include "dedicated/dedicated.h"
++#include "config/eaststar-install.h"
+ #include "plugins/pluginmanager.h"
+ 
+ #include <iostream>
+@@ -8,6 +9,7 @@
+ #include <fstream>
+ #include <sstream>
+ #include <filesystem>
++#include <intrin.h>
+ #include <Psapi.h>
+ 
+ namespace fs = std::filesystem;
+@@ -219,6 +221,38 @@ void MakeHook(LPVOID pTarget, LPVOID pDetour, void* ppOriginal, const char* pFun
+ }
+ 
+ static LPSTR(WINAPI* o_pGetCommandLineA)() = nullptr;
++static decltype(&GetModuleFileNameA) o_GetModuleFileNameA;
++static std::string eastStarGameExecutable;
++static fs::path eastStarGameDirectory;
++static fs::path eastStarRetailDirectory;
++
++static DWORD WINAPI EastStarGetModuleFileNameA(HMODULE module, LPSTR filename, DWORD capacity)
++{
++	// The stock game DLLs can derive their base directory from the process image.
++	HMODULE caller;
++	wchar_t callerPath[4096];
++	if (!capacity || (module && module != GetModuleHandleW(nullptr)) ||
++		!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++			reinterpret_cast<LPCWSTR>(_ReturnAddress()), &caller) ||
++		!GetModuleFileNameW(caller, callerPath, _countof(callerPath)))
++		return o_GetModuleFileNameA(module, filename, capacity);
++	const auto callerDirectory = fs::path(callerPath).parent_path();
++	if (_wcsicmp(callerDirectory.c_str(), eastStarGameDirectory.c_str()) &&
++		_wcsicmp(callerDirectory.c_str(), eastStarRetailDirectory.c_str()))
++		return o_GetModuleFileNameA(module, filename, capacity);
++
++	const DWORD length = static_cast<DWORD>(eastStarGameExecutable.size());
++	const DWORD copied = std::min(length, capacity - 1);
++	memcpy(filename, eastStarGameExecutable.data(), copied);
++	filename[copied] = '\0';
++	if (copied != length)
++	{
++		SetLastError(ERROR_INSUFFICIENT_BUFFER);
++		return capacity;
++	}
++	return copied;
++}
++
+ static LPSTR WINAPI h_GetCommandLineA()
+ {
+ 	static char* cmdlineModified;
+@@ -243,7 +277,8 @@ static LPSTR WINAPI h_GetCommandLineA()
+ 		if (!ignoreStartupArgs)
+ 		{
+ 
+-			cmdlineArgFile = std::ifstream(!isDedi ? "ns_startup_args.txt" : "ns_startup_args_dedi.txt");
++			cmdlineArgFile = std::ifstream(
++				EastStarInstall::PackageFile(isDedi ? L"ns_startup_args_dedi.txt" : L"ns_startup_args.txt"));
+ 
+ 			if (cmdlineArgFile)
+ 			{
+@@ -393,4 +428,13 @@ void HookSys_Init()
+ 
+ 	o_pGetCommandLineA = GetCommandLineA;
+ 	HookAttach(&(PVOID&)o_pGetCommandLineA, (PVOID)h_GetCommandLineA);
++
++	if (EastStarInstall::IsNested())
++	{
++		eastStarGameDirectory = fs::current_path();
++		eastStarRetailDirectory = eastStarGameDirectory / L"bin" / L"x64_retail";
++		eastStarGameExecutable = (eastStarGameDirectory / L"Titanfall2.exe").string();
++		o_GetModuleFileNameA = GetModuleFileNameA;
++		HookAttach(&(PVOID&)o_GetModuleFileNameA, (PVOID)EastStarGetModuleFileNameA);
++	}
+ }
+diff --git a/launcher/primedev/primelauncher/main.cpp b/launcher/primedev/primelauncher/main.cpp
+index 850765e..c5fabf0 100644
+--- a/launcher/primedev/primelauncher/main.cpp
++++ b/launcher/primedev/primelauncher/main.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <winsock2.h>
+ #include <WS2tcpip.h>
++#include "../config/eaststar-install.h"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -25,6 +26,7 @@ HMODULE hHookModule;
+ HMODULE hTier0Module;
+ 
+ wchar_t exePath[4096];
++fs::path gamePath;
+ wchar_t buffer[8192];
+ 
+ DWORD GetProcessByName(std::wstring processName)
+@@ -228,7 +230,7 @@ void PrependPath()
+ 	errno_t err = _wdupenv_s(&pPath, &len, L"PATH");
+ 	if (!err)
+ 	{
+-		swprintf_s(buffer, L"PATH=%s\\bin\\x64_retail\\;%s", exePath, pPath);
++		swprintf_s(buffer, L"PATH=%s\\bin\\x64_retail\\;%s", gamePath.c_str(), pPath);
+ 		auto result = _wputenv(buffer);
+ 		if (result == -1)
+ 		{
+@@ -258,7 +260,7 @@ bool ShouldLoadNorthstar(int argc, char* argv[])
+ 		if (!strcmp(argv[i], "-nonorthstardll"))
+ 			return false;
+ 
+-	auto runNorthstarFile = std::ifstream("run_northstar.txt");
++	auto runNorthstarFile = std::ifstream(EastStarInstall::PackageFile(L"run_northstar.txt"));
+ 	if (runNorthstarFile)
+ 	{
+ 		std::stringstream runNorthstarFileBuffer;
+@@ -274,7 +276,7 @@ bool LoadNorthstar()
+ {
+ 	FARPROC Hook_Init = nullptr;
+ 	{
+-		std::string strProfile = "R2Northstar";
++		std::string strProfile = EastStarInstall::DefaultProfile();
+ 		char* clachar = strstr(GetCommandLineA(), "-profile=");
+ 		if (clachar)
+ 		{
+@@ -298,15 +300,16 @@ bool LoadNorthstar()
+ 		}
+ 		else
+ 		{
+-			std::cout << "[*] Profile was not found in command line arguments. Using default: R2Northstar" << std::endl;
+-			strProfile = "R2Northstar";
++			std::cout << "[*] Profile was not found in command line arguments. Using default: " << strProfile << std::endl;
+ 		}
+ 
+ 		// Check if "Northstar.dll" exists in profile directory, if it doesnt fall back to root
+-		// Absolute profiles replace exePath when joined.
+-		fs::path profilePath = fs::path(exePath) / std::wstring(strProfile.begin(), strProfile.end());
++		// Relative profiles use the game directory, like the engine and mod loader.
++		fs::path profilePath = gamePath / std::wstring(strProfile.begin(), strProfile.end());
+ 		swprintf_s(buffer, L"%s\\Northstar.dll", profilePath.c_str());
+ 
++		if (!fs::exists(fs::path(buffer)) && EastStarInstall::IsNested())
++			swprintf_s(buffer, L"%s\\R2Northstar\\Northstar.dll", exePath);
+ 		if (!fs::exists(fs::path(buffer)))
+ 			swprintf_s(buffer, L"%s\\Northstar.dll", exePath);
+ 
+@@ -351,7 +354,7 @@ int main(int argc, char* argv[])
+ 		}
+ 	}
+ 
+-	if (!GetExePathWide(exePath, sizeof(exePath)))
++	if (!GetExePathWide(exePath, _countof(exePath)))
+ 	{
+ 		MessageBoxA(
+ 			GetForegroundWindow(),
+@@ -361,7 +364,12 @@ int main(int argc, char* argv[])
+ 		return 1;
+ 	}
+ 
+-	SetCurrentDirectoryW(exePath);
++	gamePath = EastStarInstall::IsNested() ? fs::path(exePath).parent_path() : fs::path(exePath);
++	if (!SetCurrentDirectoryW(gamePath.c_str()))
++	{
++		std::wcerr << L"[*] Failed to open game directory: " << gamePath.c_str() << std::endl;
++		return 1;
++	}
+ 
+ 	bool noOriginStartup = false;
+ 	bool dedicated = false;
+@@ -435,23 +443,25 @@ int main(int argc, char* argv[])
+ 	{
+ 		PrependPath();
+ 
+-		if (!fs::exists("ns_startup_args.txt"))
++		const auto clientArgs = EastStarInstall::PackageFile(L"ns_startup_args.txt");
++		const auto dedicatedArgs = EastStarInstall::PackageFile(L"ns_startup_args_dedi.txt");
++		if (!fs::exists(clientArgs))
+ 		{
+-			std::ofstream file("ns_startup_args.txt");
++			std::ofstream file(clientArgs);
+ 			std::string defaultArgs = "-multiple";
+ 			file.write(defaultArgs.c_str(), defaultArgs.length());
+ 			file.close();
+ 		}
+-		if (!fs::exists("ns_startup_args_dedi.txt"))
++		if (!fs::exists(dedicatedArgs))
+ 		{
+-			std::ofstream file("ns_startup_args_dedi.txt");
++			std::ofstream file(dedicatedArgs);
+ 			std::string defaultArgs = "+setplaylist private_match";
+ 			file.write(defaultArgs.c_str(), defaultArgs.length());
+ 			file.close();
+ 		}
+ 
+ 		std::cout << "[*] Loading tier0.dll" << std::endl;
+-		swprintf_s(buffer, L"%s\\bin\\x64_retail\\tier0.dll", exePath);
++		swprintf_s(buffer, L"%s\\bin\\x64_retail\\tier0.dll", gamePath.c_str());
+ 		hTier0Module = LoadLibraryExW(buffer, 0, LOAD_WITH_ALTERED_SEARCH_PATH);
+ 		if (!hTier0Module)
+ 		{
+@@ -470,7 +480,7 @@ int main(int argc, char* argv[])
+ 			std::cout << "[*] Going to load the vanilla game" << std::endl;
+ 
+ 		std::cout << "[*] Loading launcher.dll" << std::endl;
+-		swprintf_s(buffer, L"%s\\bin\\x64_retail\\launcher.dll", exePath);
++		swprintf_s(buffer, L"%s\\bin\\x64_retail\\launcher.dll", gamePath.c_str());
+ 		hLauncherModule = LoadLibraryExW(buffer, 0, LOAD_WITH_ALTERED_SEARCH_PATH);
+ 		if (!hLauncherModule)
+ 		{
+diff --git a/nix/northstar-release-zip.nix b/nix/northstar-release-zip.nix
+index fad2dd9..93929e9 100644
+--- a/nix/northstar-release-zip.nix
++++ b/nix/northstar-release-zip.nix
+@@ -17,13 +17,13 @@ stdenv.mkDerivation (finalAttr: {
+   phases = [ "installPhase" ];
+   installPhase = ''
+     mkdir -p $out
+-    mkdir -p $TMPDIR/northstar
++    mkdir -p $TMPDIR/EastStar
+ 
+-    cp -r $src/. $TMPDIR/northstar/
+-    chmod -R u+rwX $TMPDIR/northstar
++    cp -r $src/. $TMPDIR/EastStar/
++    chmod -R u+rwX $TMPDIR/EastStar
+ 
+-    cd $TMPDIR/northstar
+-    ${lib.getExe zip} -r $out/Northstar.release.v${finalAttr.version}.zip .
++    cd $TMPDIR
++    ${lib.getExe zip} -r $out/Northstar.release.v${finalAttr.version}.zip EastStar -x 'EastStar/bin/x64_retail/*'
+   '';
+ 
+   meta = {
