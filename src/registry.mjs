@@ -4,6 +4,14 @@ const serverIdPattern = /^[a-f0-9]{32}$/;
 const loginPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i;
 const hostPattern = /^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/;
 
+export function isServerId(value) {
+  return typeof value === 'string' && serverIdPattern.test(value);
+}
+
+export function isRegistryHost(value) {
+  return typeof value === 'string' && value.length <= 253 && (isIP(value) ? isPublicIPv4(value) : hostPattern.test(value));
+}
+
 export function isPublicIPv4(address) {
   if (isIP(address) !== 4) return false;
   const [a, b, c] = address.split('.').map(Number);
@@ -24,9 +32,9 @@ export function validateRegistry(rows) {
       throw new Error(`Entry ${index + 1} must contain id, owner, host and port`);
     }
     const { id, owner, host, port } = row;
-    if (typeof id !== 'string' || !serverIdPattern.test(id) || ids.has(id)) throw new Error(`Invalid or duplicate server ID at entry ${index + 1}`);
+    if (!isServerId(id) || ids.has(id)) throw new Error(`Invalid or duplicate server ID at entry ${index + 1}`);
     if (typeof owner !== 'string' || !loginPattern.test(owner)) throw new Error(`Invalid GitHub owner at entry ${index + 1}`);
-    if (typeof host !== 'string' || host.length > 253 || !(isIP(host) ? isPublicIPv4(host) : hostPattern.test(host))) {
+    if (!isRegistryHost(host)) {
       throw new Error(`Entry ${index + 1} needs a lowercase DNS name or a public IPv4 address`);
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535 || addresses.has(`${host}:${port}`)) {

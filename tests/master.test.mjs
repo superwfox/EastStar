@@ -8,6 +8,7 @@ import { validateRegistry } from '../src/registry.mjs';
 function isolatedDatabase() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0002_website.sql', import.meta.url), 'utf8'));
   class Statement {
     constructor(sql, params = []) { this.sql = sql; this.params = params; }
     bind(...params) { return new Statement(this.sql, params.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value)); }

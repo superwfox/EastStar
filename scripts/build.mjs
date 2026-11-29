@@ -1,14 +1,25 @@
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { access, cp, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { validateRegistry } from '../src/registry.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const registryPath = 'registry/servers.json';
+const output = new URL('dist/', root);
 
 async function readRegistry() {
+  if (process.env.EASTSTAR_REGISTRY_SOURCE === 'd1') return [];
   const repository = process.env.EASTSTAR_REGISTRY_REPOSITORY;
   const token = process.env.EASTSTAR_REGISTRY_TOKEN;
-  if (!repository && !token) return JSON.parse(await read(registryPath));
+  if (!repository && !token) {
+    const sibling = new URL(`../EastStar-Registry/${registryPath}`, root);
+    const local = await readFile(sibling, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return read(registryPath);
+    });
+    return JSON.parse(local);
+  }
   if (!/^[a-z\d][a-z\d-]*\/[a-z\d_.-]+$/i.test(repository ?? '') || !token) {
     throw new Error('Set EASTSTAR_REGISTRY_REPOSITORY and EASTSTAR_REGISTRY_TOKEN to load the private server registry');
   }
@@ -23,21 +34,43 @@ async function readRegistry() {
 }
 
 const catalog = validateRegistry(await readRegistry());
-const registryModule = (await read('src/registry.mjs')).replaceAll('export function ', 'function ');
-const masterModule = (await read('src/master.mjs'))
-  .replace("import { isPublicIPv4 } from './registry.mjs';", '')
-  .replace('export function createMaster(', 'function createMaster(');
+const modules = ['registry', 'runtime', 'web-auth', 'website', 'master'];
+const worker = (await Promise.all(modules.map(name => read(`src/${name}.mjs`))))
+  .map(source => source.replace(/^import .+ from '\.\/[^']+';\r?\n/gm, '').replace(/^export /gm, ''))
+  .join('\n');
 const starterPdata = Buffer.from((await read('src/upstream/default-pdata.base64')).trim(), 'base64');
 if (starterPdata.length !== 56306 || starterPdata.readUInt32LE(0) !== 231) throw new Error('Unexpected upstream starter pdata');
 // Version 231 stores credits as the fifth 32-bit field in the persistence schema.
 starterPdata.writeInt32LE(5000, 16);
 const starter = starterPdata.toString('base64');
 
-await mkdir(new URL('dist/', root), { recursive: true });
-await writeFile(new URL('dist/_worker.js', root), `${registryModule}\n${masterModule}\nexport default { fetch: createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)}) };\n`);
-await writeFile(new URL('dist/index.txt', root), await read('public-info.txt'));
-await writeFile(new URL('dist/_redirects', root), '/ /index.txt 302\n');
-await writeFile(new URL('dist/_routes.json', root), JSON.stringify({ version: 1, include: ['/client/*', '/server/*', '/accounts/*'], exclude: [] }));
+const configuredWebsite = process.env.EASTSTAR_WEB_DIR;
+const websiteSource = configuredWebsite ? new URL('./', pathToFileURL(resolve(configuredWebsite, 'index.html'))) : new URL('../EastStar-Web/', root);
+const hasWebsite = await access(new URL('index.html', websiteSource)).then(() => true, (error) => {
+  if (error.code !== 'ENOENT' || configuredWebsite) throw error;
+  return false;
+});
+
+await mkdir(output, { recursive: true });
+await writeFile(new URL('_worker.js', output), `${worker}\nexport default { fetch: createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)}) };\n`);
+await writeFile(new URL('index.txt', output), await read('public-info.txt'));
+await writeFile(new URL('_redirects', output), hasWebsite ? '# The website serves the root route.\n' : '/ /index.txt 302\n');
+await writeFile(new URL('_routes.json', output), JSON.stringify({
+  version: 1, include: ['/client/*', '/server/*', '/accounts/*', '/api/site/*'], exclude: []
+}));
+
+if (hasWebsite) {
+  const files = ['index.html', 'site.css', 'site.js', 'site.config.js', 'servers.js', 'refer/eaststar-ui.css'];
+  await mkdir(new URL('refer/', output), { recursive: true });
+  await Promise.all(files.map(file => cp(new URL(file, websiteSource), new URL(file, output))));
+  await cp(new URL('assets/', websiteSource), new URL('assets/', output), { recursive: true });
+  await writeFile(new URL('_headers', output), `/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+`);
+}
 
 if (process.env.EASTSTAR_D1_ID || process.env.EASTSTAR_PAGES_PROJECT) {
   const id = process.env.EASTSTAR_D1_ID ?? '';

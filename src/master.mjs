@@ -1,53 +1,10 @@
 import { resolve4 } from 'node:dns/promises';
 import { isPublicIPv4 } from './registry.mjs';
+import { ApiError, encoder, fail, hash, hex, json, noStore, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
+import { createWebsite, registeredServer, registeredServerKey, serverUploadsMatchData } from './website.mjs';
 
-const encoder = new TextEncoder();
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
-const noStore = { 'Cache-Control': 'no-store' };
-
-class ApiError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-function fail(status, code, message) {
-  throw new ApiError(status, code, message);
-}
-
-function json(value, status = 200) {
-  return Response.json(value, { status, headers: noStore });
-}
-
-function randomHex(length) {
-  return hex(crypto.getRandomValues(new Uint8Array(Math.ceil(length / 2)))).slice(0, length);
-}
-
-function hex(bytes) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-async function hash(value) {
-  const bytes = typeof value === 'string' ? encoder.encode(value) : value;
-  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-}
-
-async function sign(secret, text) {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
-}
-
-function safeEqual(left, right) {
-  if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < left.length; i++) mismatch |= left.charCodeAt(i) ^ right.charCodeAt(i);
-  return mismatch === 0;
-}
-
-const now = () => Math.floor(Date.now() / 1000);
 
 function uidOf(value) {
   if (!/^[1-9][0-9]{0,19}$/.test(value ?? '') || BigInt(value) > 18446744073709551615n) {
@@ -63,34 +20,13 @@ function field(value, maximum) {
   return value;
 }
 
-function query(db, sql, ...parameters) {
-  return db.prepare(sql).bind(...parameters);
-}
-
 async function readForm(request, limit) {
-  if (!request.body || Number(request.headers.get('Content-Length')) > limit) fail(413, 'BAD_REQUEST', 'Request body too large');
-  const reader = request.body.getReader();
-  const pieces = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        fail(413, 'BAD_REQUEST', 'Request body too large');
-      }
-      pieces.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
+  const body = await readBody(request, limit);
   const contentType = request.headers.get('Content-Type');
   const headers = contentType ? { 'Content-Type': contentType } : undefined;
   // Multipart boundaries are case-sensitive. Blob.type would lowercase them.
   try {
-    return await new Response(new Blob(pieces), { headers }).formData();
+    return await new Response(body, { headers }).formData();
   } catch {
     fail(400, 'BAD_REQUEST', 'Invalid form data');
   }
@@ -144,6 +80,7 @@ async function verifyEA(uid, token, ray) {
 
 export function createMaster(registry, starterData) {
   const catalog = new Map(registry.map(server => [server.id, server]));
+  const website = createWebsite(catalog);
   const starter = Uint8Array.from(atob(starterData), byte => byte.charCodeAt(0));
 
   async function clientAuth(db, uid, token) {
@@ -154,20 +91,21 @@ export function createMaster(registry, starterData) {
     return player;
   }
 
-  function serverAuth(request, env) {
+  async function serverAuth(request, env, db) {
     const id = request.headers.get('X-EastStar-Server');
     const boot = request.headers.get('X-EastStar-Boot');
     const bearer = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-    if (!catalog.has(id) || !/^[a-f0-9]{32}$/.test(boot ?? '') || !bearer) {
+    if (!/^[a-f0-9]{32}$/.test(boot ?? '') || !bearer) {
       fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server is not authorized');
     }
-    const key = JSON.parse(env.SERVER_KEYS ?? '{}')[id];
+    const entry = await registeredServer(db, catalog, id);
+    const key = await registeredServerKey(env, entry);
     if (!safeEqual(bearer, key)) fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server is not authorized');
-    return { id, boot, key };
+    return { id, boot, key, entry };
   }
 
   async function register(request, db, server, params) {
-    const entry = catalog.get(server.id);
+    const { entry } = server;
     const addresses = isPublicIPv4(entry.host) ? [entry.host] : await resolve4(entry.host);
     if (!addresses.length || addresses.some(address => !isPublicIPv4(address))) {
       fail(400, 'BAD_REQUEST', 'The registered hostname must resolve to public IPv4');
@@ -207,14 +145,16 @@ export function createMaster(registry, starterData) {
     const uid = uidOf(params.get('id'));
     const player = await clientAuth(db, uid, params.get('playerToken'));
     const id = params.get('server');
-    const server = catalog.has(id) && await query(db, 'SELECT * FROM server_runs WHERE server_id = ? AND stopped_at IS NULL', id).first();
-    const secret = JSON.parse(env.SERVER_KEYS ?? '{}')[id];
+    const entry = await registeredServer(db, catalog, id);
+    const server = entry && await query(db, 'SELECT * FROM server_runs WHERE server_id = ? AND stopped_at IS NULL', id).first();
+    const secret = await registeredServerKey(env, entry);
     if (!server || !secret) fail(404, 'GAMESERVER_NOT_FOUND', 'The game server is unavailable');
     if (server.password_hash && !safeEqual(server.password_hash, await hash(`${secret}:${field(params.get('password') ?? '', 128)}`))) {
       fail(403, 'UNAUTHORIZED_PWD', 'Incorrect server password');
     }
     if (params.get('stage') === 'check') return json({ success: true, ip: server.address, port: server.port, authToken: '' });
     const [previous] = (await query(db, `SELECT server_id FROM joins WHERE uid = ? AND state IN ('pending', 'preparing', 'ready', 'active')`, uid).all()).results;
+    const previousRetired = previous && !await registeredServer(db, catalog, previous.server_id);
     const time = now();
     const ticket = randomHex(31);
     const expires = time + 30;
@@ -222,7 +162,7 @@ export function createMaster(registry, starterData) {
       query(db, `UPDATE joins SET state = 'closed', expires = ? WHERE uid = ? AND state IN ('pending', 'preparing', 'ready', 'active')
         AND (state = 'pending' OR (state <> 'active' AND expires <= ?) OR server_id = ? OR NOT EXISTS
         (SELECT 1 FROM server_runs WHERE server_id = joins.server_id AND boot_id = joins.boot_id AND stopped_at IS NULL))`,
-      time + 600, uid, time, previous && !catalog.has(previous.server_id) ? previous.server_id : ''),
+      time + 600, uid, time, previousRetired ? previous.server_id : ''),
       query(db, `INSERT OR IGNORE INTO joins (ticket, uid, server_id, boot_id, state, expires)
         SELECT ?, ?, server_id, boot_id, 'pending', ? FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL`,
       ticket, uid, expires, id, server.boot_id),
@@ -264,13 +204,16 @@ export function createMaster(registry, starterData) {
     const guard = `ticket = ? AND uid = ? AND server_id = ? AND boot_id = ? AND last_seq < ? AND
       (state = 'active' OR (state = 'ready' AND expires > ?)) AND EXISTS
       (SELECT 1 FROM server_runs WHERE server_id = joins.server_id AND boot_id = joins.boot_id AND stopped_at IS NULL)`;
-    const [, update, receipt] = await db.batch([
-      query(db, `INSERT INTO saves (uid, data, saved_at) SELECT uid, ?, ? FROM joins WHERE ${guard}
-        ON CONFLICT (uid) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at`, data, time, ...scope, sequence, time),
+    const saveProgress = serverUploadsMatchData(server.entry) ? [query(db,
+      `INSERT INTO saves (uid, data, saved_at) SELECT uid, ?, ? FROM joins WHERE ${guard}
+       ON CONFLICT (uid) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at`, data, time, ...scope, sequence, time)] : [];
+    // Casual servers still acknowledge save sequence and final disconnect so the join can close.
+    const [update, receipt] = (await db.batch([
+      ...saveProgress,
       query(db, `UPDATE joins SET last_seq = ?, last_hash = ?, state = ?, expires = ? WHERE ${guard}`,
         sequence, digest, final === '1' ? 'closed' : 'active', final === '1' ? time + 600 : 0, ...scope, sequence, time),
       query(db, 'SELECT last_seq, last_hash FROM joins WHERE ticket = ? AND uid = ? AND server_id = ? AND boot_id = ?', ...scope)
-    ]);
+    ])).slice(-2);
     if (update.meta.changes || (receipt.results[0]?.last_seq === sequence && receipt.results[0]?.last_hash === digest)) return json({ success: true });
     fail(409, 'UNAUTHORIZED_GAMESERVER', 'Save session has ended or a newer save is already stored');
   }
@@ -295,13 +238,17 @@ export function createMaster(registry, starterData) {
     const url = new URL(request.url);
     const path = url.pathname;
     const params = url.searchParams;
-    if (!/^\/(?:client|server|accounts)\//.test(path)) return env.ASSETS.fetch(request);
+    const siteRequest = path.startsWith('/api/site/');
+    if (!siteRequest && !/^\/(?:client|server|accounts)\//.test(path)) return env.ASSETS.fetch(request);
     if (env.PUBLIC_HOST && url.hostname !== env.PUBLIC_HOST) return json({ success: false }, 404);
+    if (siteRequest) return website(request, env, url);
     const db = env.DB;
     try {
       if (path === '/client/servers' && request.method === 'GET') {
-        const { results } = await db.prepare('SELECT * FROM server_runs WHERE stopped_at IS NULL ORDER BY name').all();
-        const list = results.filter(server => catalog.has(server.server_id)).map(server => ({
+        const { results } = await db.prepare(`SELECT run.*, application.status AS application_status
+          FROM server_runs AS run LEFT JOIN server_applications AS application ON application.id = run.server_id
+          WHERE run.stopped_at IS NULL ORDER BY run.name`).all();
+        const list = results.filter(server => catalog.has(server.server_id) || server.application_status === 'approved').map(server => ({
           id: server.server_id, name: server.name,
           description: `${server.description}\n最近登记 ${new Date(server.started_at * 1000).toISOString()}`, map: server.map, playlist: server.playlist,
           region: '', playerCount: 0, maxPlayers: server.max_players, hasPassword: Boolean(server.password_hash),
@@ -342,7 +289,7 @@ export function createMaster(registry, starterData) {
           // The stock client writes from its local lobby. It has no shared-write grant.
           return new Response(null, { status: 204, headers: noStore });
         }
-        const server = serverAuth(request, env);
+        const server = await serverAuth(request, env, db);
         if (path === '/server/add_server' && request.method === 'POST') return await register(request, db, server, params);
         if (path === '/server/remove_server' && request.method === 'DELETE') {
           await query(db, 'UPDATE server_runs SET stopped_at = ? WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', now(), server.id, server.boot).run();

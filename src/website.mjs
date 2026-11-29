@@ -1,0 +1,209 @@
+import { isRegistryHost, isServerId } from './registry.mjs';
+import { ApiError, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
+import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount } from './web-auth.mjs';
+
+const siteApi = '/api/site/';
+
+export function serverUploadsMatchData(server) {
+  return !server.type || server.type === 'formal';
+}
+
+export async function registeredServer(db, catalog, id) {
+  if (!isServerId(id)) return null;
+  return catalog.get(id) ?? await query(db, `SELECT id, host, port, type FROM server_applications
+    WHERE id = ? AND status = 'approved'`, id).first();
+}
+
+function managedKeyConfigured(env) {
+  return /^[a-f0-9]{64}$/i.test(env.EASTSTAR_SITE_SERVER_KEY ?? '');
+}
+
+export async function registeredServerKey(env, server) {
+  if (!server) return null;
+  if (!server.type) return JSON.parse(env.SERVER_KEYS ?? '{}')[server.id];
+  if (!managedKeyConfigured(env)) return null;
+  return hex(await sign(env.EASTSTAR_SITE_SERVER_KEY, `site-managed-server/v1:${server.id}`));
+}
+
+function publicApplication(row) {
+  return {
+    id: row.id, name: row.name, host: row.host, port: row.port, type: row.type,
+    description: row.description, qq: row.qq, status: row.status, revision: row.revision, login: row.login
+  };
+}
+
+function boundedText(value, name, minimum, maximum, multiline = false) {
+  if (typeof value !== 'string') fail(400, name);
+  const cleaned = value.replace(/\r\n/g, '\n').trim();
+  const length = Array.from(cleaned).length;
+  const controls = multiline ? /[\u0000-\u0009\u000b-\u001f\u007f]/ : /[\u0000-\u001f\u007f]/;
+  if (length < minimum || length > maximum || controls.test(cleaned)) fail(400, name);
+  return cleaned;
+}
+
+function serverDetails(body) {
+  if (!['casual', 'formal'].includes(body.type)) fail(400, 'type');
+  const host = typeof body.host === 'string' ? body.host.trim().toLowerCase() : '';
+  if (!isRegistryHost(host)) fail(400, 'host');
+  if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) fail(400, 'port');
+  const name = boundedText(body.name, 'name', 2, 48);
+  const description = boundedText(body.description ?? '', 'description', 0, 300, true);
+  let qq = boundedText(body.qq ?? '', 'qq', 0, 160);
+  if (qq && !/^[1-9]\d{4,11}$/.test(qq)) {
+    const invite = URL.parse(qq);
+    if (!invite || invite.origin !== 'https://qm.qq.com' || invite.username || invite.password ||
+        !/^\/(?:q\/[a-z\d_-]+\/?|cgi-bin\/qm\/qr)$/i.test(invite.pathname)) fail(400, 'qq');
+    qq = invite.href;
+  }
+  return { type: body.type, host, port: body.port, name, description, qq };
+}
+
+async function siteRequestBody(request) {
+  const type = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (type !== 'application/json') fail(415, 'unavailable');
+  const body = await readBody(request, 4096);
+  const value = await new Response(body).json().catch(() => null);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, 'unavailable');
+  return value;
+}
+
+function revisionOf(body) {
+  if (!Number.isSafeInteger(body.revision) || body.revision < 1) fail(409, 'conflict');
+  return body.revision;
+}
+
+async function listCertified(db, catalog) {
+  const [applications, runs] = await db.batch([
+    db.prepare("SELECT id, host, port, name, description, qq, type FROM server_applications WHERE status = 'approved'"),
+    db.prepare('SELECT server_id, name, description, map, started_at, stopped_at FROM server_runs')
+  ]);
+  const runtime = new Map(runs.results.map((run) => [run.server_id, run]));
+  const published = [...catalog.values(), ...applications.results.filter((row) => !catalog.has(row.id))];
+  return published.map((row) => {
+    const run = runtime.get(row.id);
+    return {
+      id: row.id, host: row.host, port: row.port, status: 'approved', type: row.type ?? 'legacy',
+      name: row.name || run?.name || row.host, description: row.type ? row.description : run?.description ?? '',
+      qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: run?.stopped_at == null ? run?.map : undefined,
+      runtime: run ? (run.stopped_at == null ? 'registered' : 'stopped') : 'unregistered', lastRegisteredAt: run?.started_at
+    };
+  }).sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function legacyEndpoint(catalog, host, port) {
+  return Array.from(catalog.values()).some((entry) => entry.host === host && entry.port === port);
+}
+
+async function submitServer(db, catalog, user, body) {
+  const data = serverDetails(body);
+  if (legacyEndpoint(catalog, data.host, data.port)) fail(409, 'conflict');
+  const timestamp = now();
+  const row = await query(db, `INSERT INTO server_applications
+    (id, github_id, login, type, host, port, name, description, qq, status, created_at, updated_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
+    WHERE NOT EXISTS (SELECT 1 FROM server_applications WHERE host = ? AND port = ? AND status = 'approved')
+    ON CONFLICT DO NOTHING RETURNING *`,
+  randomHex(32), user.githubId, user.login, data.type, data.host, data.port, data.name, data.description, data.qq,
+  timestamp, timestamp, data.host, data.port).first();
+  if (!row) fail(409, 'conflict');
+  return json({ application: publicApplication(row) }, 201);
+}
+
+async function updateApplication(db, catalog, user, id, body) {
+  const previous = await query(db, 'SELECT * FROM server_applications WHERE id = ? AND github_id = ?', id, user.githubId).first();
+  if (!previous) fail(404, 'missing');
+  const revision = revisionOf(body);
+  if (!['pending', 'approved'].includes(previous.status) || previous.revision !== revision) fail(409, 'conflict');
+  const original = { type: previous.type, host: previous.host, port: previous.port };
+  const data = serverDetails(previous.status === 'approved' ? { ...body, ...original } : body);
+  if (previous.status === 'pending' && legacyEndpoint(catalog, data.host, data.port)) fail(409, 'conflict');
+  const row = await query(db, `UPDATE server_applications
+    SET login = ?, type = ?, host = ?, port = ?, name = ?, description = ?, qq = ?, revision = revision + 1, updated_at = ?
+    WHERE id = ? AND github_id = ? AND revision = ? AND status = ? AND NOT EXISTS (
+      SELECT 1 FROM server_applications AS other WHERE other.id <> ? AND host = ? AND port = ?
+      AND (status = 'approved' OR (status = 'pending' AND github_id = ?))
+    ) RETURNING *`,
+  user.login, data.type, data.host, data.port, data.name, data.description, data.qq, now(),
+  id, user.githubId, revision, previous.status, id, data.host, data.port, user.githubId).first();
+  if (!row) fail(409, 'conflict');
+  return json({ application: publicApplication(row) });
+}
+
+async function withdrawApplication(db, user, id, body) {
+  const result = await query(db, `UPDATE server_applications SET status = 'withdrawn', revision = revision + 1, updated_at = ?
+    WHERE id = ? AND github_id = ? AND status = 'pending' AND revision = ?`, now(), id, user.githubId, revisionOf(body)).run();
+  if (!result.meta.changes) fail(409, 'conflict');
+  return json({ success: true });
+}
+
+async function reviewApplication(env, catalog, user, id, body) {
+  if (!['approved', 'rejected'].includes(body.status)) fail(400, 'unavailable');
+  const revision = revisionOf(body);
+  const row = await query(env.DB, 'SELECT host, port FROM server_applications WHERE id = ? AND revision = ?', id, revision).first();
+  if (!row) fail(409, 'conflict');
+  if (body.status === 'approved') {
+    if (!managedKeyConfigured(env)) fail(503, 'unavailable');
+    if (legacyEndpoint(catalog, row.host, row.port)) fail(409, 'conflict');
+  }
+  const timestamp = now();
+  const result = await query(env.DB, `UPDATE server_applications
+    SET status = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?, revision = revision + 1
+    WHERE id = ? AND status = 'pending' AND revision = ? AND (? = 'rejected' OR NOT EXISTS (
+      SELECT 1 FROM server_applications WHERE host = ? AND port = ? AND status = 'approved'
+    ))`, body.status, user.githubId, timestamp, timestamp, id, revision, body.status, row.host, row.port).run();
+  if (!result.meta.changes) fail(409, 'conflict');
+  return json({ success: true });
+}
+
+export function createWebsite(catalog) {
+  return async function handleWebsite(request, env, url) {
+    const path = url.pathname.slice(siteApi.length);
+    const method = request.method;
+    const db = env.DB;
+    try {
+      if (method !== 'GET' && (url.origin !== env.EASTSTAR_SITE_ORIGIN || request.headers.get('Origin') !== url.origin)) {
+        fail(403, 'forbidden');
+      }
+      if (path === 'session' && method === 'GET') return await webAccount(request, env, url);
+      if (path === 'auth/github' && method === 'GET') return await startWebLogin(env, url);
+      if (path === 'auth/callback' && method === 'GET') return await completeWebLogin(request, env, url);
+      if (path === 'servers' && method === 'GET') return json({ servers: await listCertified(db, catalog) });
+      if (path === 'logout' && method === 'POST') return await endWebSession(request, env);
+
+      const review = path === 'review' || path.startsWith('review/');
+      const user = await requireWebSession(request, env, review);
+      if (path === 'applications' && method === 'GET') {
+        const { results } = await query(db, 'SELECT * FROM server_applications WHERE github_id = ? ORDER BY created_at DESC', user.githubId).all();
+        return json({ applications: results.map(publicApplication) });
+      }
+      if (path === 'applications' && method === 'POST') return await submitServer(db, catalog, user, await siteRequestBody(request));
+      if (path === 'review' && method === 'GET') {
+        const { results } = await db.prepare("SELECT * FROM server_applications WHERE status = 'pending' ORDER BY created_at").all();
+        return json({ applications: results.map(publicApplication) });
+      }
+      const [group, id, action, extra] = path.split('/');
+      if (!isServerId(id) || extra) fail(404, 'missing');
+      if (group === 'review' && !action && method === 'POST') {
+        return await reviewApplication(env, catalog, user, id, await siteRequestBody(request));
+      }
+      if (group === 'applications' && !action && method === 'PATCH') {
+        return await updateApplication(db, catalog, user, id, await siteRequestBody(request));
+      }
+      if (group === 'applications' && action === 'withdraw' && method === 'POST') {
+        return await withdrawApplication(db, user, id, await siteRequestBody(request));
+      }
+      if (group === 'applications' && action === 'key' && method === 'POST') {
+        const server = await query(db, `SELECT id, port, type FROM server_applications
+          WHERE id = ? AND github_id = ? AND status = 'approved'`, id, user.githubId).first();
+        if (!server || catalog.has(id)) fail(404, 'missing');
+        const key = await registeredServerKey(env, server);
+        if (!key) fail(503, 'unavailable');
+        return json({ code: `${id}:${server.port}:${key}` });
+      }
+      fail(404, 'missing');
+    } catch (error) {
+      if (error instanceof ApiError) return json({ error: error.code }, error.status);
+      return json({ error: 'unavailable' }, 503);
+    }
+  };
+}

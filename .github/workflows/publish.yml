@@ -1,36 +1,75 @@
 name: Publish EastStar Pages (Direct Upload)
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      web_sha:
+        description: EastStar-Web commit that requested publication
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
   group: eaststar-pages-production
   cancel-in-progress: false
 jobs:
-  verify:
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - run: npm run check && npm test && npm run build
-      - run: node scripts/prepare-upstream.mjs --verify
   deploy:
     runs-on: ubuntu-latest
-    needs: verify
+    if: github.ref == 'refs/heads/main'
     environment: production
     env:
+      EASTSTAR_WEB_DIR: website-source
+      EASTSTAR_REGISTRY_SOURCE: d1
       EASTSTAR_PAGES_PROJECT: ${{ vars.EASTSTAR_PAGES_PROJECT }}
       EASTSTAR_D1_ID: ${{ vars.EASTSTAR_D1_ID }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: superwfox/EastStar-Web
+          ref: refs/heads/main
+          path: website-source
+          token: ${{ secrets.EASTSTAR_WEB_READ_TOKEN || github.token }}
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - run: npm run build
-      - run: npx --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/wrangler.jsonc
-      - run: npx --yes wrangler@4 pages deploy --cwd .wrangler --project-name "$EASTSTAR_PAGES_PROJECT" --branch main
+      - name: Verify and build
+        env:
+          REQUESTED_WEB_SHA: ${{ inputs.web_sha }}
+        shell: bash
+        run: |
+          test -n "$EASTSTAR_PAGES_PROJECT"
+          test -n "$EASTSTAR_D1_ID"
+          if [[ -n "$REQUESTED_WEB_SHA" && ! "$REQUESTED_WEB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Invalid EastStar-Web commit SHA' >&2
+            exit 1
+          fi
+          printf 'EastStar %s\nEastStar-Web %s\n' "$(git rev-parse HEAD)" "$(git -C "$EASTSTAR_WEB_DIR" rev-parse HEAD)"
+          if [[ -n "$REQUESTED_WEB_SHA" ]]; then printf 'Requested by EastStar-Web %s\n' "$REQUESTED_WEB_SHA"; fi
+          npm run check
+          node --check src/runtime.mjs
+          node --check src/web-auth.mjs
+          node --check src/website.mjs
+          npm test
+          node --check "$EASTSTAR_WEB_DIR/site.js"
+          node --check "$EASTSTAR_WEB_DIR/servers.js"
+          node --check "$EASTSTAR_WEB_DIR/site.config.js"
+          node scripts/prepare-upstream.mjs --verify
+          npm run build
+          node --check dist/_worker.js
+          test -f dist/index.html
+      - name: Migrate D1 and deploy verified build
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          npx --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/wrangler.jsonc
+          npx --yes wrangler@4 pages deploy dist --project-name "$EASTSTAR_PAGES_PROJECT" --branch main
