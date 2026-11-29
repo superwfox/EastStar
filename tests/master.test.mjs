@@ -147,7 +147,8 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
 
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url === 'https://github.com/login/oauth/access_token') {
-      const body = options.body;
+      const body = new URLSearchParams(options.body);
+      assert.equal(options.headers['Content-Type'], 'application/x-www-form-urlencoded');
       assert.equal(body.get('client_id'), 'example-client');
       assert.equal(body.get('client_secret'), 'example-secret');
       assert.equal(body.get('redirect_uri'), `${origin}/api/site/auth/callback`);

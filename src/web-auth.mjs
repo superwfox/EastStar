@@ -74,22 +74,24 @@ export async function startWebLogin(env, url) {
 async function githubIdentity(env, code, verifier, origin) {
   const exchange = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'EastStar-Website' },
     body: new URLSearchParams({
       client_id: env.GITHUB_OAUTH_CLIENT_ID.trim(),
       client_secret: env.GITHUB_OAUTH_CLIENT_SECRET.trim(),
       code,
       code_verifier: verifier,
       redirect_uri: `${origin}${oauthCallbackPath}`
-    }),
-    redirect: 'error',
+    }).toString(),
+    redirect: 'manual',
     signal: AbortSignal.timeout(8000)
-  });
-  const payload = await exchange.json();
+  }).catch(error => fail(502, 'oauth_exchange', error?.name === 'TimeoutError' ? 'github-timeout' : 'github-fetch'));
+  const payload = await exchange.json().catch(() => fail(502, 'oauth_exchange', `github-non-json-${exchange.status}`));
   const error = exchangeErrors.get(payload?.error);
   if (error) fail(502, error);
   const token = payload?.access_token;
-  if (!exchange.ok || typeof token !== 'string' || token.length > 8192 || !bearerPattern.test(token)) fail(502, 'oauth_exchange');
+  if (!exchange.ok || typeof token !== 'string' || token.length > 8192 || !bearerPattern.test(token)) {
+    fail(502, 'oauth_exchange', `github-invalid-token-${exchange.status}`);
+  }
 
   const response = await fetch('https://api.github.com/user', {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'EastStar-Website' },
@@ -134,6 +136,11 @@ export async function completeWebLogin(request, env, url) {
     ]);
     return webRedirect('/#host', clear, webCookie(sessionCookie, token, webSessionLifetime));
   } catch (error) {
+    if (error instanceof ApiError && error.code === 'oauth_exchange') {
+      const response = failed(error.code);
+      response.headers.set('X-EastStar-OAuth-Stage', error.message);
+      return response;
+    }
     return failed(error instanceof ApiError ? error.code : phase);
   }
 }
