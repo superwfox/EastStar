@@ -23,13 +23,16 @@ const gitOptions = process.platform === 'win32' ? ['-c', 'http.sslBackend=openss
 const git = (cwd, ...params) => execFileSync('git', [...gitOptions, ...params], { cwd, encoding: 'utf8' });
 git(root, 'clone', '--depth', '1', '--branch', tag, '--single-branch', 'https://github.com/R2Northstar/Northstar.git', target);
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
-const overlay = join(root, 'native', 'northstar-v1.31.16.patch');
-git(target, 'apply', '--check', overlay);
+for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch']) {
+  git(target, 'apply', join(root, 'native', filename));
+}
 if (verify) {
-  console.log(`Patch applies to Northstar ${tag} (${commit}).`);
+  console.log(`EastStar patches apply to Northstar ${tag} (${commit}).`);
 } else {
-  git(target, 'apply', overlay);
   copyFileSync(join(root, 'native', 'eaststar.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar.inl'));
+  const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
+  mkdirSync(vguiDir, { recursive: true });
+  copyFileSync(join(root, 'native', 'eaststar_welcome.vtf'), join(vguiDir, 'eaststar_welcome.vtf'));
   for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1']) {
     copyFileSync(join(root, 'scripts', file), join(target, 'nix', file));
   }

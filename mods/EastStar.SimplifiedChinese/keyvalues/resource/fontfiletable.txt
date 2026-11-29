@@ -1,0 +1,4 @@
+FontFileTable
+{
+	"SimHei"	"fonts\\simhei.ttf"
+}

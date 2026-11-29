@@ -79,7 +79,7 @@ struct EastStarResponse
 };
 
 EastStarResponse EastStarRequest(const std::string& url, const char* method, const std::string& boot = {},
-	const std::string& playerToken = {}, const std::string* pdata = nullptr)
+	const std::string& playerToken = {}, const std::string* pdata = nullptr, long timeoutMs = 2500L)
 {
 	EastStarResponse response;
 	if (!url.starts_with("https://"))
@@ -102,7 +102,7 @@ EastStarResponse EastStarRequest(const std::string& url, const char* method, con
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.values);
 	}
 	SetCommonHttpClientOptions(curl);
-	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 2500L);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
 	curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToStringBufferCallback);
@@ -215,7 +215,7 @@ bool SaveToEastStarOutbox(const std::string& boot, const char* uid, const std::s
 	return !error;
 }
 
-bool FlushEastStarOutbox(const std::string& base)
+bool FlushEastStarOutbox(const std::string& base, const std::string& currentBoot = {})
 {
 	static const std::regex name("([a-f0-9]{32})\\.([1-9][0-9]{0,19})\\.([a-f0-9]{31})\\.([1-9][0-9]{0,15})\\.([01])\\.pending");
 	const auto directory = EastStarOutbox();
@@ -264,7 +264,8 @@ bool FlushEastStarOutbox(const std::string& base)
 			"POST", entry.boot, {}, &data);
 		if (response.status == 200)
 			std::filesystem::remove(entry.path, error);
-		else if (response.status == 409)
+		else if (response.status == 409 || response.status == 400 ||
+			(response.status == 403 && !currentBoot.empty() && entry.boot != currentBoot))
 		{
 			auto rejected = entry.path;
 			rejected.replace_extension(".rejected");
@@ -281,23 +282,37 @@ bool FlushEastStarOutbox(const std::string& base)
 
 std::future<bool> eastStarOutboxTask;
 bool eastStarOutboxPending = false;
+bool eastStarOutboxSaving = false;
 std::chrono::steady_clock::time_point eastStarNextFlush;
 
-void ServiceEastStarOutbox(const std::string& base)
+void ServiceEastStarOutbox(const std::string& base, const std::string& currentBoot)
 {
 	if (eastStarOutboxTask.valid())
 	{
 		if (eastStarOutboxTask.wait_for(0ms) != std::future_status::ready)
 			return;
 		if (!eastStarOutboxTask.get())
+		{
 			eastStarOutboxPending = true;
+			eastStarNextFlush = std::chrono::steady_clock::now() + 2s;
+			eastStarOutboxSaving = false;
+			return;
+		}
+		eastStarNextFlush = {};
+		if (!eastStarOutboxPending)
+			eastStarOutboxSaving = false;
 	}
 	if (!eastStarOutboxPending || std::chrono::steady_clock::now() < eastStarNextFlush)
 		return;
 	eastStarOutboxPending = false;
-	eastStarNextFlush = std::chrono::steady_clock::now() + 2s;
-	eastStarOutboxTask = std::async(std::launch::async, [base] { return FlushEastStarOutbox(base); });
+	eastStarOutboxSaving = true;
+	eastStarOutboxTask = std::async(std::launch::async,
+		[base, currentBoot] { return FlushEastStarOutbox(base, currentBoot); });
 }
+
+std::mutex eastStarLocalSaveMutex;
+std::mutex eastStarLocalSaveFlagMutex;
+int eastStarLocalSaveInFlight = 0;
 }
 
 std::string EastStarSigningKey()

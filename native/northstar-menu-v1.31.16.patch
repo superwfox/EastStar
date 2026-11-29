@@ -1,0 +1,2076 @@
+diff --git a/launcher/primedev/client/clientauthhooks.cpp b/launcher/primedev/client/clientauthhooks.cpp
+index 661d7f6..c4175a2 100644
+--- a/launcher/primedev/client/clientauthhooks.cpp
++++ b/launcher/primedev/client/clientauthhooks.cpp
+@@ -15,7 +15,7 @@ static void __fastcall h_AuthWithStryder(void* a1)
+ {
+ 	// don't attempt to do Atlas auth if we are in vanilla compatibility mode
+ 	// this prevents users from joining untrustworthy servers (unless they use a concommand or something)
+-	if (g_pVanillaCompatibility->GetVanillaCompatibility())
++	if (g_pVanillaCompatibility->HasEastStarMenu() || g_pVanillaCompatibility->GetVanillaCompatibility())
+ 	{
+ 		o_pAuthWithStryder(a1);
+ 		return;
+@@ -42,7 +42,8 @@ char* p3PToken;
+ static char* (*__fastcall o_pAuth3PToken)() = nullptr;
+ static char* __fastcall h_Auth3PToken()
+ {
+-	if (!g_pVanillaCompatibility->GetVanillaCompatibility() && g_pMasterServerManager->m_sOwnClientAuthToken[0])
++	if (!g_pVanillaCompatibility->HasEastStarMenu() && !g_pVanillaCompatibility->GetVanillaCompatibility() &&
++		g_pMasterServerManager->m_sOwnClientAuthToken[0])
+ 	{
+ 		memset(p3PToken, 0x0, 1024);
+ 		strcpy(p3PToken, "Protocol 3: Protect the Pilot");
+diff --git a/launcher/primedev/core/vanilla.h b/launcher/primedev/core/vanilla.h
+index 356495c..a912bad 100644
+--- a/launcher/primedev/core/vanilla.h
++++ b/launcher/primedev/core/vanilla.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <atomic>
++
+ /// Determines if we are in vanilla-compatibility mode.
+ /// In this mode we shouldn't auth with Atlas, which prevents users from joining a
+ /// non-trusted server. This means that we can unrestrict client/server commands
+@@ -7,20 +9,23 @@
+ class VanillaCompatibility
+ {
+ public:
+-	void SetVanillaCompatibility(bool isVanilla)
++	VanillaCompatibility(bool isVanilla, bool eastStarMenu)
++		: m_bEastStarMenu(eastStarMenu), m_bIsVanillaCompatible(isVanilla)
+ 	{
+-		static bool bInitialised = false;
+-		if (bInitialised)
+-			return;
+-
+-		bInitialised = true;
+-		m_bIsVanillaCompatible = isVanilla;
+ 	}
+ 
+-	bool GetVanillaCompatibility() { return m_bIsVanillaCompatible; }
++	bool GetVanillaCompatibility() const { return m_bIsVanillaCompatible.load(); }
++	bool HasEastStarMenu() const { return m_bEastStarMenu; }
++	bool UseLegacyVanillaNetworkPolicy() const { return !HasEastStarMenu() && GetVanillaCompatibility(); }
++	void SelectEastStarMenuMode(bool vanilla)
++	{
++		if (HasEastStarMenu())
++			m_bIsVanillaCompatible.store(vanilla);
++	}
+ 
+ private:
+-	bool m_bIsVanillaCompatible = false;
++	const bool m_bEastStarMenu;
++	std::atomic_bool m_bIsVanillaCompatible;
+ };
+ 
+ inline VanillaCompatibility* g_pVanillaCompatibility;
+diff --git a/launcher/primedev/dllmain.cpp b/launcher/primedev/dllmain.cpp
+index 34b5dbc..c861da0 100644
+--- a/launcher/primedev/dllmain.cpp
++++ b/launcher/primedev/dllmain.cpp
+@@ -60,8 +60,10 @@ bool InitialiseNorthstar()
+ 	g_pCrashHandler->SetAllFatal(bAllFatal);
+ 
+ 	// determine if we are in vanilla-compatibility mode
+-	g_pVanillaCompatibility = new VanillaCompatibility();
+-	g_pVanillaCompatibility->SetVanillaCompatibility(strstr(GetCommandLineA(), "-vanilla") != NULL);
++	const char* commandLine = GetCommandLineA();
++	const bool vanilla = strstr(commandLine, "-vanilla") != nullptr;
++	const bool eastStarMenu = !vanilla && !strstr(commandLine, "-dedicated") && strstr(commandLine, "-eaststar-menu");
++	g_pVanillaCompatibility = new VanillaCompatibility(vanilla, eastStarMenu);
+ 
+ 	// Write launcher version to log
+ 	StartupLog();
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+index 0fccbc0..941886f 100644
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -158,11 +158,16 @@ static void __fastcall h_CHostState__FrameUpdate(CHostState* self, double flCurr
+ 	{
+ 		// update server presence
+ 		g_pServerPresence->RunFrame(flCurrentTime);
++		if (g_pServerAuthentication)
++			g_pServerAuthentication->SyncEastStarPersistence();
+ 
+ 		// update limits for frame
+ 		g_pServerLimits->RunFrame(flCurrentTime, flFrameTime);
+ 	}
+ 
++	if (EastStarGameServer() && g_pMasterServerManager)
++		g_pMasterServerManager->ServiceEastStarPersistence();
++
+ 	// Run Squirrel message buffer
+ 	if (g_pSquirrel[ScriptContext::UI]->m_pSQVM != nullptr && g_pSquirrel[ScriptContext::UI]->m_pSQVM->sqvm != nullptr)
+ 		g_pSquirrel[ScriptContext::UI]->ProcessMessageBuffer();
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index ea2f78a..7619be4 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -12,14 +12,17 @@
+ #include "server/auth/bansystem.h"
+ #include "dedicated/dedicated.h"
+ #include "client/r2client.h"
++#include "origin/origin.h"
+ 
+ #include "rapidjson/document.h"
+ #include "rapidjson/stringbuffer.h"
+ #include "rapidjson/writer.h"
+ #include "rapidjson/error/en.h"
+ 
++#include <algorithm>
+ #include <cstring>
+ #include <regex>
++#include <string_view>
+ #include <ctime>
+ 
+ using namespace std::chrono_literals;
+@@ -98,6 +101,40 @@ size_t CurlWriteToStringBufferCallback(char* contents, size_t size, size_t nmemb
+ 
+ #include "eaststar.inl"
+ 
++static std::string OriginAuthHost(const std::string& origin)
++{
++	std::string host = "(invalid URL)";
++	CURLU* url = curl_url();
++	if (!url)
++		return host;
++
++	char* value = nullptr;
++	if (curl_url_set(url, CURLUPART_URL, origin.c_str(), 0) == CURLUE_OK &&
++		curl_url_get(url, CURLUPART_HOST, &value, 0) == CURLUE_OK)
++	{
++		host = value;
++		curl_free(value);
++	}
++	curl_url_cleanup(url);
++	return host;
++}
++
++static void LogOriginAuthRejection(const std::string& code, const std::string& message, long status)
++{
++	static constexpr std::string_view codes[] = {
++		"BAD_REQUEST", "INTERNAL_SERVER_ERROR", "UNAUTHORIZED", "UNAUTHORIZED_GAME", "UNAUTHORIZED_MULTIPLAYER",
++	};
++	static constexpr std::string_view messages[] = {
++		"Invalid EA account ID", "EA login required", "EA rejected this login", "EA login is temporarily unavailable",
++		"Titanfall 2 ownership could not be confirmed", "EA multiplayer is unavailable for this account",
++		"EastStar is temporarily unavailable", "Unknown route or method",
++	};
++	const auto knownCode = std::find(std::begin(codes), std::end(codes), code) != std::end(codes);
++	const auto knownMessage = std::find(std::begin(messages), std::end(messages), message) != std::end(messages);
++	spdlog::warn("[EastStar auth] Rejected: HTTP {}, code={}, reason={}", status,
++		knownCode ? std::string_view(code) : "(unrecognized)", knownMessage ? std::string_view(message) : "(unrecognized)");
++}
++
+ void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, const char* originToken)
+ {
+ 	if (m_bOriginAuthWithMasterServerInProgress || g_pVanillaCompatibility->GetVanillaCompatibility())
+@@ -105,37 +142,86 @@ void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, co
+ 
+ 	// do this here so it's instantly set
+ 	m_bOriginAuthWithMasterServerInProgress = true;
++	m_bOriginAuthWithMasterServerDone = false;
+ 	std::string uidStr(uid);
+-	std::string tokenStr(originToken);
++	const bool requestNewCode = !originToken;
++	std::string tokenStr = originToken ? originToken : "";
+ 
+ 	m_bOriginAuthWithMasterServerSuccessful = false;
+ 	m_sOriginAuthWithMasterServerErrorCode = "";
+ 	m_sOriginAuthWithMasterServerErrorMessage = "";
+ 
+ 	std::thread requestThread(
+-		[this, uidStr, tokenStr]()
++		[this, uidStr, tokenStr, requestNewCode]() mutable
+ 		{
+-			spdlog::info("Trying to authenticate with northstar masterserver for user {}", uidStr);
+-
++			const bool diagnostic = EastStarEnabled() || g_pVanillaCompatibility->HasEastStarMenu();
++			const std::string origin = Cvar_ns_masterserver_hostname->GetString();
+ 			CURL* curl = curl_easy_init();
++			ScopeGuard cleanup(
++				[&]
++				{
++					m_bOriginAuthWithMasterServerDone = true;
++					m_bOriginAuthWithMasterServerInProgress = false;
++					if (curl)
++						curl_easy_cleanup(curl);
++				});
++			if (!curl)
++			{
++				spdlog::error("Unable to initialize the HTTP client for origin authentication");
++				return;
++			}
++
++			if (requestNewCode)
++			{
++				auto freshCode = RequestOriginAuthCodeForEastStar(uidStr);
++				if (!freshCode)
++					return;
++				tokenStr = std::move(*freshCode);
++				spdlog::info("[EastStar auth] Received a fresh EA SDK auth code");
++			}
++
++			char* escapedToken = curl_easy_escape(curl, tokenStr.c_str(), 0);
++			if (!escapedToken)
++			{
++				spdlog::error("Unable to encode the origin authentication query");
++				return;
++			}
++			const std::string requestUrl = fmt::format("{}/client/origin_auth?id={}&token={}", origin, uidStr, escapedToken);
++			curl_free(escapedToken);
++
+ 			SetCommonHttpClientOptions(curl);
++			if (diagnostic)
++			{
++				curl_easy_setopt(curl, CURLOPT_VERBOSE, 0L);
++				spdlog::info("[EastStar auth] GET /client/origin_auth host={} eaststar_protocol={}", OriginAuthHost(origin), EastStarEnabled());
++			}
++			else
++				spdlog::info("Trying to authenticate with northstar masterserver for user {}", uidStr);
++
+ 			std::string readBuffer;
+-			curl_easy_setopt(
+-				curl,
+-				CURLOPT_URL,
+-				fmt::format("{}/client/origin_auth?id={}&token={}", Cvar_ns_masterserver_hostname->GetString(), uidStr, tokenStr).c_str());
++			curl_easy_setopt(curl, CURLOPT_URL, requestUrl.c_str());
+ 			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "GET");
+ 			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToStringBufferCallback);
+ 			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &readBuffer);
+ 
+ 			CURLcode result = curl_easy_perform(curl);
+-			ScopeGuard cleanup(
+-				[&]
++			long status = 0;
++			if (diagnostic)
++			{
++				curl_off_t elapsedMicroseconds = 0;
++				curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
++				curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME_T, &elapsedMicroseconds);
++				spdlog::info("[EastStar auth] HTTP {} curl={} elapsed_ms={} response_bytes={}", status,
++					static_cast<int>(result), elapsedMicroseconds / 1000, readBuffer.size());
++
++				struct curl_header* ray = nullptr;
++				static const std::regex rayPattern("[0-9a-fA-F]{16,32}(-[A-Z0-9]{3,5})?");
++				if (curl_easy_header(curl, "cf-ray", 0, CURLH_HEADER, -1, &ray) == CURLHE_OK &&
++					ray && ray->value && std::regex_match(ray->value, rayPattern))
+ 				{
+-					m_bOriginAuthWithMasterServerInProgress = false;
+-					m_bOriginAuthWithMasterServerDone = true;
+-					curl_easy_cleanup(curl);
+-				});
++					spdlog::info("[EastStar auth] CF-Ray={}", ray->value);
++				}
++			}
+ 
+ 			if (result == CURLcode::CURLE_OK)
+ 			{
+@@ -146,15 +232,14 @@ void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, co
+ 
+ 				if (originAuthInfo.HasParseError())
+ 				{
+-					spdlog::error(
+-						"Failed reading origin auth info response: encountered parse error \"{}\"",
+-						rapidjson::GetParseError_En(originAuthInfo.GetParseError()));
++					spdlog::error("Origin auth response is not valid JSON: {} (offset {})",
++						rapidjson::GetParseError_En(originAuthInfo.GetParseError()), originAuthInfo.GetErrorOffset());
+ 					return;
+ 				}
+ 
+ 				if (!originAuthInfo.IsObject() || !originAuthInfo.HasMember("success"))
+ 				{
+-					spdlog::error("Failed reading origin auth info response: malformed response object {}", readBuffer);
++					spdlog::error("Origin auth response is missing the success field");
+ 					return;
+ 				}
+ 
+@@ -170,8 +255,6 @@ void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, co
+ 				}
+ 				else
+ 				{
+-					spdlog::error("Northstar origin authentication failed");
+-
+ 					if (originAuthInfo.HasMember("error") && originAuthInfo["error"].IsObject())
+ 					{
+ 
+@@ -185,6 +268,10 @@ void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, co
+ 							m_sOriginAuthWithMasterServerErrorMessage = originAuthInfo["error"]["msg"].GetString();
+ 						}
+ 					}
++					if (diagnostic)
++						LogOriginAuthRejection(m_sOriginAuthWithMasterServerErrorCode, m_sOriginAuthWithMasterServerErrorMessage, status);
++					else
++						spdlog::error("Northstar origin authentication failed");
+ 				}
+ 			}
+ 			else
+@@ -490,6 +577,12 @@ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char*
+ 	std::thread requestThread(
+ 		[this, uidStr, tokenStr]()
+ 		{
++			if (EastStarEnabled())
++			{
++				while (m_bSavingPersistentData)
++					Sleep(100);
++			}
++
+ 			CURL* curl = curl_easy_init();
+ 			SetCommonHttpClientOptions(curl);
+ 
+@@ -794,8 +887,17 @@ void MasterServerManager::WritePlayerPersistentData(const char* playerId, const
+ 	{
+ 		if (EastStarGameServer() && sequence)
+ 		{
+-			if (SaveToEastStarOutbox(EastStarBoot(), playerId, session, sequence, finalSave, pdata, pdataSize))
++			const std::string boot = EastStarBoot();
++			if (SaveToEastStarOutbox(boot, playerId, session, sequence, finalSave, pdata, pdataSize))
++			{
+ 				eastStarOutboxPending = true;
++				eastStarNextFlush = {};
++				if (*m_sOwnServerId)
++				{
++					eastStarOutboxSaving = true;
++					ServiceEastStarOutbox(Cvar_ns_masterserver_hostname->GetString(), boot);
++				}
++			}
+ 			else
+ 				spdlog::error("EastStar could not keep the pending player save on disk.");
+ 		}
+@@ -857,6 +959,79 @@ void MasterServerManager::WritePlayerPersistentData(const char* playerId, const
+ 	requestThread.detach();
+ }
+ 
++void MasterServerManager::ServiceEastStarPersistence()
++{
++	if (EastStarGameServer() && *m_sOwnServerId)
++		ServiceEastStarOutbox(Cvar_ns_masterserver_hostname->GetString(), EastStarBoot());
++}
++
++bool MasterServerManager::IsEastStarOutboxSaving() const
++{
++	return EastStarGameServer() && eastStarOutboxSaving;
++}
++
++void MasterServerManager::SyncEastStarLocalPersistence()
++{
++	if (IsDedicatedServer() || !EastStarEnabled() || g_pVanillaCompatibility->GetVanillaCompatibility())
++		return;
++	if (!IsHex(m_sOwnClientAuthToken, 32) || !g_pLocalPlayerUserID || !*g_pLocalPlayerUserID || !g_pServerAuthentication)
++		return;
++	if (!g_pServerState || *g_pServerState != server_state_t::ss_active || !g_pGlobals || !g_pGlobals->m_pMapName ||
++		strcmp(g_pGlobals->m_pMapName, "mp_lobby") != 0)
++		return;
++
++	const std::string base = Cvar_ns_masterserver_hostname ? Cvar_ns_masterserver_hostname->GetString() : "";
++	if (!base.starts_with("https://"))
++		return;
++
++	std::string pdata;
++	for (const auto& [pPlayer, player] : g_pServerAuthentication->m_PlayerAuthenticationData)
++	{
++		if (!pPlayer || pPlayer->m_bFakePlayer || pPlayer->m_iPersistenceReady != ePersistenceReady::READY_REMOTE ||
++			pPlayer->m_Signon != eSignonState::FULL || player.usingLocalPdata || !player.eastStarSession.empty() ||
++			strcmp(pPlayer->m_UID, g_pLocalPlayerUserID) != 0 || !player.pdataSize || player.pdataSize > PERSISTENCE_MAX_SIZE)
++			continue;
++
++		pdata.assign(reinterpret_cast<const char*>(pPlayer->m_PersistenceBuffer), player.pdataSize);
++		break;
++	}
++	if (pdata.empty())
++		return;
++
++	const std::string uid = g_pLocalPlayerUserID;
++	const std::string playerToken = m_sOwnClientAuthToken;
++	{
++		std::lock_guard<std::mutex> flagLock(eastStarLocalSaveFlagMutex);
++		++eastStarLocalSaveInFlight;
++		m_bSavingPersistentData = true;
++	}
++	spdlog::info("[EastStar save] Syncing local lobby persistence ({} bytes)", pdata.size());
++
++	std::thread(
++		[this, base, uid, playerToken, pdata = std::move(pdata)]()
++		{
++			std::lock_guard<std::mutex> lock(eastStarLocalSaveMutex);
++			ScopeGuard release(
++				[this]
++				{
++					std::lock_guard<std::mutex> flagLock(eastStarLocalSaveFlagMutex);
++					if (--eastStarLocalSaveInFlight == 0)
++						m_bSavingPersistentData = false;
++				});
++
++			const auto response = EastStarRequest(
++				fmt::format("{}/client/write_persistence?id={}", base, uid), "POST", {}, playerToken, &pdata, 5000L);
++			if (response.status == 200)
++			{
++				m_bSuccessfullyConnected = true;
++				spdlog::info("[EastStar save] Synced local lobby persistence to Pages");
++				return;
++			}
++			spdlog::warn("[EastStar save] Local lobby persistence sync failed (status={})", response.status);
++		})
++		.detach();
++}
++
+ void MasterServerManager::ActivateEastStarPlayer(std::string session)
+ {
+ 	if (!EastStarGameServer() || !IsHex(session, 31))
+@@ -868,8 +1043,13 @@ void MasterServerManager::ActivateEastStarPlayer(std::string session)
+ 		for (int attempt = 0; attempt < 4; ++attempt)
+ 		{
+ 			const auto response = EastStarRequest(fmt::format("{}/server/activate?token={}", base, session), "POST", boot);
+-			if (response.status == 200 || (response.status >= 400 && response.status < 500 && response.status != 429))
++			if (response.status == 200)
++				return;
++			if (response.status >= 400 && response.status < 500 && response.status != 429)
++			{
++				spdlog::warn("[EastStar join] Pages rejected session confirmation: HTTP {}", response.status);
+ 				return;
++			}
+ 			std::this_thread::sleep_for(500ms * (attempt + 1));
+ 		}
+ 		spdlog::warn("EastStar could not confirm a player session after connecting.");
+@@ -958,16 +1138,21 @@ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
+ 			const auto stored = EastStarRequest(url, "GET", boot);
+ 			if (stored.status != 200 || stored.body.empty() || stored.body.size() > PERSISTENCE_MAX_SIZE)
+ 			{
++				spdlog::warn("[EastStar join] Could not load the player data needed for the join: HTTP {}", stored.status);
+ 				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
+ 				eastStarJoinsInFlight.erase(token);
+ 				return;
+ 			}
+ 			g_pServerAuthentication->AddRemotePlayer(token, uid, username, stored.body, expires);
+-			if (EastStarRequest(url + "&reject=", "POST", boot).status != 200)
++			const auto prepared = EastStarRequest(url + "&reject=", "POST", boot);
++			if (prepared.status != 200)
+ 			{
++				spdlog::warn("[EastStar join] Pages rejected join preparation: HTTP {}", prepared.status);
+ 				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
+ 				eastStarJoinsInFlight.erase(token);
+ 			}
++			else
++				spdlog::info("[EastStar join] Join ticket prepared");
+ 			return;
+ 		}
+ 
+@@ -1169,6 +1354,8 @@ void MasterServerPresenceReporter::CreatePresence(const ServerPresence* pServerP
+ 		eastStarSigningKey.clear();
+ 		eastStarBootId = EastStarRandomId();
+ 		eastStarOutboxPending = true;
++		eastStarOutboxSaving = false;
++		eastStarNextFlush = {};
+ 	}
+ }
+ 
+@@ -1226,7 +1413,10 @@ void MasterServerPresenceReporter::DestroyPresence(const ServerPresence* pServer
+ 		const std::string base = Cvar_ns_masterserver_hostname->GetString();
+ 		if (eastStarOutboxTask.valid())
+ 			eastStarOutboxTask.get();
+-		const bool saved = FlushEastStarOutbox(base);
++		const std::string boot = EastStarBoot();
++		const bool saved = FlushEastStarOutbox(base, boot);
++		eastStarOutboxPending = !saved;
++		eastStarOutboxSaving = false;
+ 		if (*g_pMasterServerManager->m_sOwnServerId && saved)
+ 			EastStarRequest(base + "/server/remove_server", "DELETE", EastStarBoot());
+ 		else if (!saved)
+@@ -1273,7 +1463,7 @@ void MasterServerPresenceReporter::RunFrame(double flCurrentTime, const ServerPr
+ 	NOTE_UNUSED(flCurrentTime);
+ 	NOTE_UNUSED(pServerPresence);
+ 	if (EastStarGameServer() && *g_pMasterServerManager->m_sOwnServerId && !addServerFuture.valid())
+-		ServiceEastStarOutbox(Cvar_ns_masterserver_hostname->GetString());
++		g_pMasterServerManager->ServiceEastStarPersistence();
+ 
+ 	// Check if we're already running an InternalAddServer() call in the background.
+ 	// If so, grab the result if it's ready.
+@@ -1419,7 +1609,7 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
+ 			EastStarHeaders eastStarHeaders;
+ 			if (eastStar && (!hostname.starts_with("https://") || !eastStarHeaders.Server(curl, boot)))
+ 				return ReturnCleanup(MasterServerReportPresenceResult::FailedNoRetry);
+-			if (eastStar && !FlushEastStarOutbox(hostname))
++			if (eastStar && !FlushEastStarOutbox(hostname, boot))
+ 				return ReturnCleanup(MasterServerReportPresenceResult::Failed);
+ 
+ 			curl_mime_data(part, modInfo.c_str(), modInfo.size());
+diff --git a/launcher/primedev/masterserver/masterserver.h b/launcher/primedev/masterserver/masterserver.h
+index 5ee6390..6b935cb 100644
+--- a/launcher/primedev/masterserver/masterserver.h
++++ b/launcher/primedev/masterserver/masterserver.h
+@@ -99,8 +99,8 @@ public:
+ 
+ 	std::string m_sOwnModInfoJson;
+ 
+-	bool m_bOriginAuthWithMasterServerDone = false;
+-	bool m_bOriginAuthWithMasterServerInProgress = false;
++	std::atomic_bool m_bOriginAuthWithMasterServerDone = false;
++	std::atomic_bool m_bOriginAuthWithMasterServerInProgress = false;
+ 
+ 	bool m_bOriginAuthWithMasterServerSuccessful = false;
+ 	std::string m_sOriginAuthWithMasterServerErrorCode = "";
+@@ -143,7 +143,10 @@ public:
+ 	void WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize,
+ 		const std::string& session = {}, uint64_t sequence = 0, bool finalSave = false);
+ 	void ActivateEastStarPlayer(std::string session);
++	void SyncEastStarLocalPersistence();
+ 	void DiagnoseEastStarConnection();
++	void ServiceEastStarPersistence();
++	bool IsEastStarOutboxSaving() const;
+ 	void ProcessConnectionlessPacketSigreq1(std::string req);
+ };
+ 
+diff --git a/launcher/primedev/mods/mod.h b/launcher/primedev/mods/mod.h
+index 4b1d776..6737947 100644
+--- a/launcher/primedev/mods/mod.h
++++ b/launcher/primedev/mods/mod.h
+@@ -76,6 +76,7 @@ class Mod
+ public:
+ 	// runtime stuff
+ 	bool m_bEnabled = true;
++	bool m_bSuspendedForOfficial = false;
+ 	bool m_bWasReadSuccessfully = false;
+ 	fs::path m_ModDirectory;
+ 	bool m_bIsRemote;
+diff --git a/launcher/primedev/mods/modmanager.cpp b/launcher/primedev/mods/modmanager.cpp
+index 8d53203..3106465 100644
+--- a/launcher/primedev/mods/modmanager.cpp
++++ b/launcher/primedev/mods/modmanager.cpp
+@@ -5,6 +5,7 @@
+ #include "masterserver/masterserver.h"
+ #include "core/filesystem/filesystem.h"
+ #include "core/filesystem/rpakfilesystem.h"
++#include "core/vanilla.h"
+ #include "config/profile.h"
+ 
+ #include "rapidjson/error/en.h"
+@@ -119,6 +120,12 @@ void ModManager::LoadMods()
+ 
+ 	for (Mod& mod : m_LoadedMods)
+ 	{
++		if (mod.m_bEnabled && mod.RequiredOnClient && g_pVanillaCompatibility->HasEastStarMenu() &&
++			g_pVanillaCompatibility->GetVanillaCompatibility())
++		{
++			mod.m_bSuspendedForOfficial = true;
++			mod.m_bEnabled = false;
++		}
+ 		if (!mod.m_bEnabled)
+ 			continue;
+ 
+@@ -635,7 +642,7 @@ void ModManager::ExportModsConfigurationToFile()
+ 		if (!m_EnabledModsCfg[mod.Name.c_str()].HasMember(mod.Version.c_str()))
+ 			m_EnabledModsCfg[mod.Name.c_str()].AddMember(
+ 				rapidjson_document::StringRefType(mod.Version.c_str()), false, m_EnabledModsCfg.GetAllocator());
+-		m_EnabledModsCfg[mod.Name.c_str()][mod.Version.c_str()].SetBool(mod.m_bEnabled);
++		m_EnabledModsCfg[mod.Name.c_str()][mod.Version.c_str()].SetBool(mod.m_bEnabled || mod.m_bSuspendedForOfficial);
+ 	}
+ 
+ 	// Exporting manifesto version
+diff --git a/launcher/primedev/origin/origin.cpp b/launcher/primedev/origin/origin.cpp
+index 60ebcb3..da0b441 100644
+--- a/launcher/primedev/origin/origin.cpp
++++ b/launcher/primedev/origin/origin.cpp
+@@ -1,5 +1,91 @@
+ #include "origin.h"
++#include <charconv>
++#include <chrono>
++#include <condition_variable>
+ #include <cstdint>
++#include <mutex>
++#include <utility>
++
++using OriginAuthCodeCallback = void (*)(void*, const char**, size_t, int);
++using OriginRequestAuthCode = int (*)(int64_t, const char*, OriginAuthCodeCallback, void*, int, const char*);
++
++static struct
++{
++	std::mutex mutex;
++	std::condition_variable completion;
++	uintptr_t lastRequest = 0;
++	uintptr_t activeRequest = 0;
++	bool completed = false;
++	int error = 0;
++	std::string code;
++} s_authCode;
++
++static void OnEastStarAuthCode(void* context, const char** code, size_t length, int error)
++{
++	std::scoped_lock lock(s_authCode.mutex);
++	if (reinterpret_cast<uintptr_t>(context) != s_authCode.activeRequest)
++		return;
++
++	if (!error && code && *code && length <= 2049)
++	{
++		const std::string_view value(*code, length);
++		s_authCode.code = value.substr(0, value.find('\0'));
++	}
++	s_authCode.error = error;
++	s_authCode.completed = true;
++	s_authCode.completion.notify_one();
++}
++
++std::optional<std::string> RequestOriginAuthCodeForEastStar(std::string_view userId)
++{
++	int64_t id = 0;
++	const auto* end = userId.data() + userId.size();
++	const auto parsed = std::from_chars(userId.data(), end, id);
++	if (parsed.ec != std::errc() || parsed.ptr != end || id <= 0)
++	{
++		spdlog::warn("[EastStar auth] Local EA user ID is unavailable");
++		return std::nullopt;
++	}
++
++	auto sdk = GetModuleHandleW(L"OriginSDK.dll");
++	auto request = sdk ? reinterpret_cast<OriginRequestAuthCode>(GetProcAddress(sdk, "OriginRequestAuthCode")) : nullptr;
++	if (!request)
++	{
++		spdlog::warn("[EastStar auth] EA SDK auth-code API is unavailable");
++		return std::nullopt;
++	}
++
++	std::unique_lock lock(s_authCode.mutex);
++	if (s_authCode.activeRequest)
++		return std::nullopt;
++	const uintptr_t requestId = ++s_authCode.lastRequest;
++	s_authCode.activeRequest = requestId;
++	s_authCode.completed = false;
++	s_authCode.error = 0;
++	s_authCode.code.clear();
++
++	constexpr auto timeout = std::chrono::seconds(5);
++	lock.unlock();
++	const int result = request(id, "TITANFALL2-PC-SERVER", OnEastStarAuthCode, reinterpret_cast<void*>(requestId),
++		static_cast<int>(std::chrono::milliseconds(timeout).count()), nullptr);
++	lock.lock();
++	const bool completed = !result && s_authCode.completion.wait_for(lock, timeout, [] { return s_authCode.completed; });
++	s_authCode.activeRequest = 0;
++
++	if (result || (completed && s_authCode.error))
++	{
++		spdlog::warn("[EastStar auth] EA SDK auth-code request failed: 0x{:08x}",
++			static_cast<uint32_t>(result ? result : s_authCode.error));
++		s_authCode.code.clear();
++		return std::nullopt;
++	}
++	if (!completed || s_authCode.code.empty())
++	{
++		spdlog::warn("[EastStar auth] EA SDK auth-code request {}", completed ? "returned no code" : "timed out");
++		return std::nullopt;
++	}
++	return std::move(s_authCode.code);
++}
+ 
+ static bool(__fastcall* o_pCheckIfOriginIsInstalled)() = nullptr;
+ static bool __fastcall h_CheckIfOriginIsInstalled()
+diff --git a/launcher/primedev/origin/origin.h b/launcher/primedev/origin/origin.h
+index 6f70f09..8de6a41 100644
+--- a/launcher/primedev/origin/origin.h
++++ b/launcher/primedev/origin/origin.h
+@@ -1 +1,7 @@
+ #pragma once
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++std::optional<std::string> RequestOriginAuthCodeForEastStar(std::string_view userId);
+diff --git a/launcher/primedev/scripts/client/scriptmodmenu.cpp b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+index a69e29a..cff894b 100644
+--- a/launcher/primedev/scripts/client/scriptmodmenu.cpp
++++ b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+@@ -1,5 +1,82 @@
+ #include "mods/modmanager.h"
+ #include "squirrel/squirrel.h"
++#include "core/vanilla.h"
++#include "engine/r2engine.h"
++#include "masterserver/masterserver.h"
++#include "tier1/cvar.h"
++#include "tier1/convar.h"
++
++#include <optional>
++#include <utility>
++
++enum class EastStarMenuTarget : int { None, OfficialMultiplayer, FrontierDefense, EastStar };
++static EastStarMenuTarget s_pendingMenuTarget = EastStarMenuTarget::None;
++static std::optional<std::string> s_officialCommunitiesHostname;
++
++static void DisableOfficialCommunitiesForEastStar()
++{
++	auto* hostname = g_pCVar->FindVar("communities_hostname");
++	if (!s_officialCommunitiesHostname)
++		s_officialCommunitiesHostname = hostname->GetString();
++	hostname->SetValue("");
++}
++
++ADD_SQFUNC("bool", NSEastStarMenuEnabled, "", "", ScriptContext::UI)
++{
++	g_pSquirrel[context]->pushbool(sqvm, g_pVanillaCompatibility->HasEastStarMenu());
++	return SQRESULT_NOTNULL;
++}
++
++ADD_SQFUNC("void", NSPrepareEastStarMenu, "", "", ScriptContext::UI)
++{
++	if (g_pVanillaCompatibility->HasEastStarMenu() && !g_pVanillaCompatibility->GetVanillaCompatibility())
++		DisableOfficialCommunitiesForEastStar();
++	return SQRESULT_NULL;
++}
++
++ADD_SQFUNC("bool", NSQueueEastStarMenuTarget, "int target", "", ScriptContext::UI)
++{
++	const auto target = static_cast<EastStarMenuTarget>(g_pSquirrel[context]->getinteger(sqvm, 1));
++	const bool official = target == EastStarMenuTarget::OfficialMultiplayer || target == EastStarMenuTarget::FrontierDefense;
++	auto* master = g_pMasterServerManager;
++	if (!g_pVanillaCompatibility->HasEastStarMenu() || !(official || target == EastStarMenuTarget::EastStar) ||
++		s_pendingMenuTarget != EastStarMenuTarget::None || !g_pServerState || *g_pServerState != server_state_t::ss_dead ||
++		master->m_bOriginAuthWithMasterServerInProgress || master->m_bScriptAuthenticatingWithGameServer ||
++		official == g_pVanillaCompatibility->GetVanillaCompatibility())
++	{
++		g_pSquirrel[context]->pushbool(sqvm, false);
++		return SQRESULT_NOTNULL;
++	}
++
++	if (official)
++	{
++		if (s_officialCommunitiesHostname)
++		{
++			g_pCVar->FindVar("communities_hostname")->SetValue(s_officialCommunitiesHostname->c_str());
++			s_officialCommunitiesHostname.reset();
++		}
++		master->m_eastStarConnectTicket.clear();
++		master->m_currentServer.reset();
++		master->m_sCurrentServerPassword.clear();
++		master->m_bHasPendingConnectionInfo = false;
++	}
++	else
++		DisableOfficialCommunitiesForEastStar();
++	g_pCVar->FindVar("serverfilter")->SetValue("");
++	g_pVanillaCompatibility->SelectEastStarMenuMode(official);
++	g_pModManager->LoadMods();
++	s_pendingMenuTarget = target;
++	spdlog::info("EastStar menu mode: {}", official ? "Official" : "EastStar");
++	g_pSquirrel[context]->pushbool(sqvm, true);
++	return SQRESULT_NOTNULL;
++}
++
++ADD_SQFUNC("int", NSConsumeEastStarMenuTarget, "", "", ScriptContext::UI)
++{
++	const auto target = std::exchange(s_pendingMenuTarget, EastStarMenuTarget::None);
++	g_pSquirrel[context]->pushinteger(sqvm, static_cast<SQInteger>(target));
++	return SQRESULT_NOTNULL;
++}
+ 
+ template <ScriptContext context> void ModToSquirrel(HSQUIRRELVM sqvm, Mod& mod)
+ {
+@@ -108,7 +185,9 @@ ADD_SQFUNC(
+ 	{
+ 		if (!mod.Name.compare(modName) && !mod.Version.compare(modVersion))
+ 		{
+-			mod.m_bEnabled = enabled;
++			if (!mod.RequiredOnClient || !g_pVanillaCompatibility->HasEastStarMenu() ||
++				!g_pVanillaCompatibility->GetVanillaCompatibility())
++				mod.m_bEnabled = enabled;
+ 			return SQRESULT_NULL;
+ 		}
+ 	}
+diff --git a/launcher/primedev/scripts/client/scriptoriginauth.cpp b/launcher/primedev/scripts/client/scriptoriginauth.cpp
+index a7b754c..b2442f7 100644
+--- a/launcher/primedev/scripts/client/scriptoriginauth.cpp
++++ b/launcher/primedev/scripts/client/scriptoriginauth.cpp
+@@ -2,6 +2,29 @@
+ #include "masterserver/masterserver.h"
+ #include "engine/r2engine.h"
+ #include "client/r2client.h"
++#include "core/vanilla.h"
++#include "tier1/convar.h"
++
++extern ConVar* Cvar_ns_has_agreed_to_send_token;
++
++ADD_SQFUNC("bool", NSBeginEastStarMasterAuth, "", "", ScriptContext::UI)
++{
++	auto* master = g_pMasterServerManager;
++	bool started = false;
++	if (g_pVanillaCompatibility->HasEastStarMenu() && !g_pVanillaCompatibility->GetVanillaCompatibility() &&
++		EastStarEnabled() && Cvar_ns_has_agreed_to_send_token->GetInt() == 1)
++	{
++		started = master->m_bOriginAuthWithMasterServerInProgress ||
++			(master->m_bOriginAuthWithMasterServerDone && master->m_bOriginAuthWithMasterServerSuccessful);
++		if (!started && g_pLocalPlayerUserID && *g_pLocalPlayerUserID)
++		{
++			master->AuthenticateOriginWithMasterServer(g_pLocalPlayerUserID, nullptr);
++			started = true;
++		}
++	}
++	g_pSquirrel[context]->pushbool(sqvm, started);
++	return SQRESULT_NOTNULL;
++}
+ 
+ ADD_SQFUNC("bool", NSIsMasterServerAuthenticated, "", "", ScriptContext::UI)
+ {
+diff --git a/launcher/primedev/scripts/client/scriptserverbrowser.cpp b/launcher/primedev/scripts/client/scriptserverbrowser.cpp
+index bf9343b..d999d49 100644
+--- a/launcher/primedev/scripts/client/scriptserverbrowser.cpp
++++ b/launcher/primedev/scripts/client/scriptserverbrowser.cpp
+@@ -145,6 +145,14 @@ ADD_SQFUNC("void", NSCompleteAuthWithLocalServer, "", "", ScriptContext::UI)
+ 	return SQRESULT_NULL;
+ }
+ 
++ADD_SQFUNC("void", NSEastStarSyncLocalInbox, "", "", ScriptContext::UI)
++{
++	NOTE_UNUSED(sqvm);
++	if (g_pMasterServerManager)
++		g_pMasterServerManager->SyncEastStarLocalPersistence();
++	return SQRESULT_NULL;
++}
++
+ ADD_SQFUNC("string", NSGetAuthFailReason, "", "", ScriptContext::UI)
+ {
+ 	g_pSquirrel[context]->pushstring(sqvm, g_pMasterServerManager->m_sAuthFailureReason.c_str(), -1);
+diff --git a/launcher/primedev/scripts/server/miscserverscript.cpp b/launcher/primedev/scripts/server/miscserverscript.cpp
+index 70292c3..c970b8c 100644
+--- a/launcher/primedev/scripts/server/miscserverscript.cpp
++++ b/launcher/primedev/scripts/server/miscserverscript.cpp
+@@ -26,14 +26,18 @@ ADD_SQFUNC("void", NSEarlyWritePlayerPersistenceForLeave, "entity player", "", S
+ 		return SQRESULT_NOTNULL;
+ 	}
+ 
+-	g_pServerAuthentication->m_PlayerAuthenticationData[pClient].needPersistenceWriteOnLeave = false;
++	// On EastStar dedicated servers, keep needPersistenceWriteOnLeave enabled so the final=1 close save still runs on disconnect.
++	if (!EastStarGameServer())
++		g_pServerAuthentication->m_PlayerAuthenticationData[pClient].needPersistenceWriteOnLeave = false;
+ 	g_pServerAuthentication->WritePersistentData(pClient);
+ 	return SQRESULT_NULL;
+ }
+ 
+ ADD_SQFUNC("bool", NSIsWritingPlayerPersistence, "", "", ScriptContext::SERVER)
+ {
+-	g_pSquirrel[context]->pushbool(sqvm, g_pMasterServerManager->m_bSavingPersistentData);
++	const bool saving = g_pMasterServerManager->m_bSavingPersistentData ||
++		g_pMasterServerManager->IsEastStarOutboxSaving();
++	g_pSquirrel[context]->pushbool(sqvm, saving);
+ 	return SQRESULT_NOTNULL;
+ }
+ 
+diff --git a/launcher/primedev/server/auth/serverauthentication.cpp b/launcher/primedev/server/auth/serverauthentication.cpp
+index fd45376..35952bf 100644
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -13,6 +13,7 @@
+ #include "engine/r2engine.h"
+ #include "client/r2client.h"
+ #include "server/r2server.h"
++#include "util/utils.h"
+ 
+ #include <fstream>
+ #include <filesystem>
+@@ -23,6 +24,17 @@
+ ServerAuthenticationManager* g_pServerAuthentication;
+ CBaseServer__RejectConnectionType CBaseServer__RejectConnection;
+ 
++static uint64_t HashPersistenceBuffer(const char* data, size_t size)
++{
++	uint64_t hash = 14695981039346656037ULL;
++	for (size_t i = 0; i < size; ++i)
++	{
++		hash ^= static_cast<unsigned char>(data[i]);
++		hash *= 1099511628211ULL;
++	}
++	return hash;
++}
++
+ void ServerAuthenticationManager::AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires)
+ {
+ 	std::string uidS = std::to_string(uid);
+@@ -80,6 +92,10 @@ void ServerAuthenticationManager::AddPlayer(CBaseClient* pPlayer, const char* pT
+ 		{
+ 			remoteAuthData->second.consumed = true;
+ 			additionalData.eastStarSession = pToken;
++			additionalData.eastStarLastSavedHash = HashPersistenceBuffer(pPlayer->m_PersistenceBuffer, additionalData.pdataSize);
++			additionalData.hasEastStarLastSavedHash = true;
++			additionalData.eastStarNextDirtyCheck = std::chrono::steady_clock::now() + std::chrono::seconds(10);
++			spdlog::info("[EastStar join] Connection accepted by the engine; confirming the session with Pages");
+ 			g_pMasterServerManager->ActivateEastStarPlayer(additionalData.eastStarSession);
+ 		}
+ 	}
+@@ -88,7 +104,7 @@ void ServerAuthenticationManager::AddPlayer(CBaseClient* pPlayer, const char* pT
+ 
+ 	additionalData.usingLocalPdata = pPlayer->m_iPersistenceReady == ePersistenceReady::READY_INSECURE;
+ 
+-	m_PlayerAuthenticationData.insert(std::make_pair(pPlayer, additionalData));
++	m_PlayerAuthenticationData.insert_or_assign(pPlayer, additionalData);
+ }
+ 
+ void ServerAuthenticationManager::RemovePlayer(CBaseClient* pPlayer)
+@@ -151,16 +167,28 @@ bool ServerAuthenticationManager::CheckAuthentication(CBaseClient* pPlayer, uint
+ 		return true;
+ 
+ 	// don't allow duplicate accounts
++	const bool eastStar = EastStarGameServer();
+ 	if (IsDuplicateAccount(pPlayer, sUid.c_str()))
++	{
++		if (eastStar)
++			spdlog::warn("[EastStar join] Connection rejected: EA account already assigned to another client slot");
+ 		return false;
++	}
+ 
+ 	std::lock_guard<std::mutex> guard(m_AuthDataMutex);
+ 	auto authData = m_RemoteAuthenticationData.find(pAuthToken);
+-	if (authData != m_RemoteAuthenticationData.end() && !strcmp(sUid.c_str(), authData->second.uid) &&
+-		(!EastStarGameServer() || (authData->second.expires > std::time(nullptr) && !authData->second.consumed)))
+-		return true;
+-
+-	return false;
++	const char* reason = nullptr;
++	if (authData == m_RemoteAuthenticationData.end())
++		reason = *pAuthToken ? "ticket not found" : "connection carried an empty ticket";
++	else if (strcmp(sUid.c_str(), authData->second.uid))
++		reason = "ticket belongs to a different EA account";
++	else if (eastStar && authData->second.expires <= std::time(nullptr))
++		reason = "ticket expired";
++	else if (eastStar && authData->second.consumed)
++		reason = "ticket already used";
++	if (eastStar && reason)
++		spdlog::warn("[EastStar join] Connection rejected: {}", reason);
++	return reason == nullptr;
+ }
+ 
+ void ServerAuthenticationManager::AuthenticatePlayer(CBaseClient* pPlayer, uint64_t iUid, char* pAuthToken)
+@@ -237,6 +265,14 @@ void ServerAuthenticationManager::WritePersistentData(CBaseClient* pPlayer, bool
+ 		if (entry == m_PlayerAuthenticationData.end())
+ 			return;
+ 		auto& player = entry->second;
++		if (EastStarGameServer() && player.pdataSize <= PERSISTENCE_MAX_SIZE)
++		{
++			player.eastStarLastSavedHash = HashPersistenceBuffer(pPlayer->m_PersistenceBuffer, player.pdataSize);
++			player.hasEastStarLastSavedHash = true;
++			player.eastStarNextDirtyCheck = std::chrono::steady_clock::now() + std::chrono::seconds(10);
++		}
++		if (EastStarGameServer() && finalSave)
++			spdlog::info("[EastStar save] Queuing final persistence save for {} (seq={})", pPlayer->m_Name, player.eastStarSaveSequence + 1);
+ 		g_pMasterServerManager->WritePlayerPersistentData(pPlayer->m_UID, (const char*)pPlayer->m_PersistenceBuffer,
+ 			player.pdataSize, player.eastStarSession, ++player.eastStarSaveSequence, finalSave);
+ 	}
+@@ -246,12 +282,67 @@ void ServerAuthenticationManager::WritePersistentData(CBaseClient* pPlayer, bool
+ 	}
+ }
+ 
++void ServerAuthenticationManager::SyncEastStarPersistence()
++{
++	if (!EastStarGameServer() || m_PlayerAuthenticationData.empty())
++		return;
++
++	const auto now = std::chrono::steady_clock::now();
++	static auto s_nextPoll = now;
++	if (now < s_nextPoll)
++		return;
++	s_nextPoll = now + std::chrono::seconds(1);
++
++	for (auto& [pPlayer, player] : m_PlayerAuthenticationData)
++	{
++		if (!pPlayer || pPlayer->m_bFakePlayer || pPlayer->m_iPersistenceReady != ePersistenceReady::READY_REMOTE ||
++			pPlayer->m_Signon != eSignonState::FULL || player.eastStarSession.empty() || !player.pdataSize ||
++			player.pdataSize > PERSISTENCE_MAX_SIZE)
++			continue;
++
++		if (now < player.eastStarNextDirtyCheck)
++			continue;
++		player.eastStarNextDirtyCheck = now + std::chrono::seconds(10);
++
++		const uint64_t currentHash = HashPersistenceBuffer(pPlayer->m_PersistenceBuffer, player.pdataSize);
++		if (!player.hasEastStarLastSavedHash || currentHash != player.eastStarLastSavedHash)
++			WritePersistentData(pPlayer, false);
++	}
++}
++
+ // auth hooks
+ 
+-// store these in vars so we can use them in CBaseClient::Connect
+-// this is fine because ptrs won't decay by the time we use this, just don't use it outside of calls from cbaseclient::connectclient
+-char* pNextPlayerToken;
+-uint64_t iNextPlayerUid;
++struct ClientConnectRequest
++{
++	char* ticket;
++	uint64_t uid;
++};
++static thread_local ClientConnectRequest* s_clientConnectRequest = nullptr;
++
++static CBaseClient* (*CBaseServer__LookupClientByAdr)(void* self, void* addr) = nullptr;
++static void (*CBaseServer__SendConnectionPacket)(void* self, void* addr) = nullptr;
++
++static CBaseClient* FindDuplicateEastStarClient(
++	void* server, void* addr, const char* playerName, const char* ticket, uint64_t uid)
++{
++	if (!EastStarGameServer() || !server || !addr || !playerName || !ticket || !*ticket || !uid ||
++		!CBaseServer__LookupClientByAdr)
++		return nullptr;
++
++	CBaseClient* existing = CBaseServer__LookupClientByAdr(server, addr);
++	if (!existing || existing->m_bFakePlayer || existing->m_Signon < eSignonState::CONNECTED)
++		return nullptr;
++
++	if (strcmp(existing->m_UID, std::to_string(uid).c_str()) != 0)
++		return nullptr;
++
++	const auto player = g_pServerAuthentication->m_PlayerAuthenticationData.find(existing);
++	if (player == g_pServerAuthentication->m_PlayerAuthenticationData.end() ||
++		player->second.eastStarSession != ticket)
++		return nullptr;
++
++	return existing;
++}
+ 
+ static void* (*o_pCBaseServer__ConnectClient)(
+ 	void* self,
+@@ -290,9 +381,22 @@ static void* h_CBaseServer__ConnectClient(
+ 	uint32_t a16,
+ 	uint32_t a17)
+ {
+-	// auth tokens are sent with serverfilter, can't be accessed from player struct to my knowledge, so have to do this here
+-	pNextPlayerToken = serverFilter;
+-	iNextPlayerUid = uid;
++	// Client handshake retries can emit back-to-back C2S_CONNECT packets for the same address, uid and ticket.
++	// Short-circuit before o_pCBaseServer__ConnectClient tears down the live netchannel and clears the slot.
++	if (CBaseClient* existing = FindDuplicateEastStarClient(self, addr, playerName, serverFilter, static_cast<uint64_t>(uid)))
++	{
++		if (existing->m_Signon == eSignonState::CONNECTED && CBaseServer__SendConnectionPacket)
++			CBaseServer__SendConnectionPacket(self, addr);
++		spdlog::info("[EastStar join] Ignored duplicate connect packet for {}'s active session (signon={})",
++			existing->m_Name, static_cast<int>(existing->m_Signon));
++		return existing;
++	}
++
++	// The ticket only belongs to this engine call. Nested calls get their own request.
++	ClientConnectRequest request{serverFilter, static_cast<uint64_t>(uid)};
++	auto* previous = s_clientConnectRequest;
++	s_clientConnectRequest = &request;
++	ScopeGuard restore([&] { s_clientConnectRequest = previous; });
+ 
+ 	return o_pCBaseServer__ConnectClient(self, addr, a3, a4, a5, a6, a7, playerName, serverFilter, a10, a11, a12, a13, a14, uid, a16, a17);
+ }
+@@ -304,18 +408,21 @@ static bool (*o_pCBaseClient__Connect)(
+ static bool
+ h_CBaseClient__Connect(CBaseClient* self, char* pName, void* pNetChannel, char bFakePlayer, void* a5, char pDisconnectReason[256], void* a7)
+ {
++	auto* request = s_clientConnectRequest;
++	char* ticket = request ? request->ticket : nullptr;
++	const uint64_t uid = request ? request->uid : 0;
+ 	const char* pAuthenticationFailure = nullptr;
+ 	char pVerifiedName[64];
+ 
+ 	if (!bFakePlayer)
+ 	{
+-		if (!pNextPlayerToken)
++		if (!ticket)
+ 			pAuthenticationFailure = "No Authentication Token.";
+-		else if (!g_pServerAuthentication->VerifyPlayerName(pNextPlayerToken, pName, pVerifiedName))
++		else if (!g_pServerAuthentication->VerifyPlayerName(ticket, pName, pVerifiedName))
+ 			pAuthenticationFailure = "Invalid Name.";
+-		else if (!g_pBanSystem->IsUIDAllowed(iNextPlayerUid))
++		else if (!g_pBanSystem->IsUIDAllowed(uid))
+ 			pAuthenticationFailure = "Banned From Server.";
+-		else if (!g_pServerAuthentication->CheckAuthentication(self, iNextPlayerUid, pNextPlayerToken))
++		else if (!g_pServerAuthentication->CheckAuthentication(self, uid, ticket))
+ 			pAuthenticationFailure = "Authentication Failed.";
+ 	}
+ 	else // need to copy name for bots still
+@@ -323,7 +430,7 @@ h_CBaseClient__Connect(CBaseClient* self, char* pName, void* pNetChannel, char b
+ 
+ 	if (pAuthenticationFailure)
+ 	{
+-		spdlog::info("{}'s (uid {}) connection was rejected: \"{}\"", pName, iNextPlayerUid, pAuthenticationFailure);
++		spdlog::info("{}'s (uid {}) connection was rejected: \"{}\"", pName, uid, pAuthenticationFailure);
+ 
+ 		strncpy_s(pDisconnectReason, 256, pAuthenticationFailure, 255);
+ 		return false;
+@@ -334,9 +441,9 @@ h_CBaseClient__Connect(CBaseClient* self, char* pName, void* pNetChannel, char b
+ 		return false;
+ 
+ 	// we already know this player's authentication data is legit, actually write it to them now
+-	g_pServerAuthentication->AuthenticatePlayer(self, iNextPlayerUid, pNextPlayerToken);
++	g_pServerAuthentication->AuthenticatePlayer(self, uid, ticket);
+ 
+-	g_pServerAuthentication->AddPlayer(self, pNextPlayerToken);
++	g_pServerAuthentication->AddPlayer(self, ticket);
+ 	g_pServerLimits->AddPlayer(self);
+ 
+ 	return true;
+@@ -376,14 +483,22 @@ static void h_CBaseClient__Disconnect(CBaseClient* self, uint32_t unknownButAlwa
+ 
+ 		// dcing, write persistent data
+ 		const auto entry = g_pServerAuthentication->m_PlayerAuthenticationData.find(self);
+-		if (entry != g_pServerAuthentication->m_PlayerAuthenticationData.end() && entry->second.needPersistenceWriteOnLeave)
+-			g_pServerAuthentication->WritePersistentData(self, true);
++		if (entry != g_pServerAuthentication->m_PlayerAuthenticationData.end())
++		{
++			if (entry->second.needPersistenceWriteOnLeave)
++				g_pServerAuthentication->WritePersistentData(self, true);
+ 
+-		memset(self->m_PersistenceBuffer, 0, g_pServerAuthentication->m_PlayerAuthenticationData[self].pdataSize);
+-		g_pServerAuthentication->RemovePlayerAuthData(self); // won't do anything 99% of the time, but just in case
++			memset(self->m_PersistenceBuffer, 0, entry->second.pdataSize);
++			g_pServerAuthentication->RemovePlayerAuthData(self); // won't do anything 99% of the time, but just in case
+ 
+-		g_pServerAuthentication->RemovePlayer(self);
+-		g_pServerLimits->RemovePlayer(self);
++			g_pServerAuthentication->RemovePlayer(self);
++			g_pServerLimits->RemovePlayer(self);
++		}
++		else
++		{
++			g_pServerAuthentication->RemovePlayerAuthData(self);
++			g_pServerLimits->RemovePlayer(self);
++		}
+ 	}
+ 
+ 	g_pServerPresence->SetPlayerCount((int)g_pServerAuthentication->m_PlayerAuthenticationData.size());
+@@ -440,6 +555,8 @@ ON_DLL_LOAD_RELIESON("engine.dll", ServerAuthentication, (ConCommand, ConVar), (
+ 	module.Offset(0x101012).Patch("E9 90 00");
+ 
+ 	CBaseServer__RejectConnection = module.Offset(0x1182E0).RCast<CBaseServer__RejectConnectionType>();
++	CBaseServer__LookupClientByAdr = module.Offset(0x115530).RCast<decltype(CBaseServer__LookupClientByAdr)>();
++	CBaseServer__SendConnectionPacket = module.Offset(0x1189E0).RCast<decltype(CBaseServer__SendConnectionPacket)>();
+ 
+ 	if (CommandLine()->CheckParm("-allowdupeaccounts"))
+ 	{
+diff --git a/launcher/primedev/server/auth/serverauthentication.h b/launcher/primedev/server/auth/serverauthentication.h
+index aa4b9be..c80b2be 100644
+--- a/launcher/primedev/server/auth/serverauthentication.h
++++ b/launcher/primedev/server/auth/serverauthentication.h
+@@ -4,6 +4,7 @@
+ #include <unordered_map>
+ #include <string>
+ #include <ctime>
++#include <chrono>
+ 
+ struct RemoteAuthData
+ {
+@@ -24,6 +25,9 @@ struct PlayerAuthenticationData
+ 	bool needPersistenceWriteOnLeave = true;
+ 	std::string eastStarSession;
+ 	uint64_t eastStarSaveSequence = 0;
++	uint64_t eastStarLastSavedHash = 0;
++	bool hasEastStarLastSavedHash = false;
++	std::chrono::steady_clock::time_point eastStarNextDirtyCheck {};
+ };
+ 
+ typedef int64_t (*CBaseServer__RejectConnectionType)(void* a1, unsigned int a2, void* a3, const char* a4, ...);
+@@ -58,6 +62,7 @@ public:
+ 	void AuthenticatePlayer(CBaseClient* pPlayer, uint64_t iUid, char* pAuthToken);
+ 	bool RemovePlayerAuthData(CBaseClient* pPlayer);
+ 	void WritePersistentData(CBaseClient* pPlayer, bool finalSave = false);
++	void SyncEastStarPersistence();
+ };
+ 
+ extern ServerAuthenticationManager* g_pServerAuthentication;
+diff --git a/launcher/primedev/shared/exploit_fixes/exploitfixes.cpp b/launcher/primedev/shared/exploit_fixes/exploitfixes.cpp
+index 42d8753..06afc77 100644
+--- a/launcher/primedev/shared/exploit_fixes/exploitfixes.cpp
++++ b/launcher/primedev/shared/exploit_fixes/exploitfixes.cpp
+@@ -38,7 +38,7 @@ AUTOHOOK(CLC_Screenshot_WriteToBuffer, engine.dll + 0x22AF20,
+ bool, __fastcall, (void* thisptr, void* buffer)) // 48 89 5C 24 ? 57 48 83 EC 20 8B 42 10
+ // clang-format on
+ {
+-	if (g_pVanillaCompatibility->GetVanillaCompatibility())
++	if (g_pVanillaCompatibility->UseLegacyVanillaNetworkPolicy())
+ 		return CLC_Screenshot_WriteToBuffer(thisptr, buffer);
+ 	return false;
+ }
+@@ -48,7 +48,7 @@ AUTOHOOK(CLC_Screenshot_ReadFromBuffer, engine.dll + 0x221F00,
+ bool, __fastcall, (void* thisptr, void* buffer)) // 48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 48 83 EC 20 48 8B DA 48 8B 52 38
+ // clang-format on
+ {
+-	if (g_pVanillaCompatibility->GetVanillaCompatibility())
++	if (g_pVanillaCompatibility->UseLegacyVanillaNetworkPolicy())
+ 		return CLC_Screenshot_ReadFromBuffer(thisptr, buffer);
+ 	return false;
+ }
+@@ -292,7 +292,7 @@ bool, __fastcall, (const char* pModName)) // 48 83 EC 28 48 8B 0D ? ? ? ? 48 8D
+ 	g_pModName = new char[iSize + 1];
+ 	strcpy(g_pModName, pModName);
+ 
+-	if (g_pVanillaCompatibility->GetVanillaCompatibility())
++	if (g_pVanillaCompatibility->UseLegacyVanillaNetworkPolicy())
+ 		return false;
+ 
+ 	return (!strcmp("r2", pModName) || !strcmp("r1", pModName)) && !CommandLine()->CheckParm("-norestrictservercommands");
+diff --git a/launcher/primedev/shared/playlist.cpp b/launcher/primedev/shared/playlist.cpp
+index 2da3190..e0b8b3f 100644
+--- a/launcher/primedev/shared/playlist.cpp
++++ b/launcher/primedev/shared/playlist.cpp
+@@ -122,7 +122,7 @@ ON_DLL_LOAD_RELIESON("engine.dll", PlaylistHooks, (ConCommand, ConVar), (CModule
+ 	module.Offset(0x18ED8D).Patch("C3");
+ 
+ 	// patch to allow setplaylistvaroverride to be called before map init on dedicated and private match launched through the game
+-	// only run on non-vanilla as this patch makes users unable to change private match settings on vanilla
+-	if (!g_pVanillaCompatibility->GetVanillaCompatibility())
++	// Skip this startup patch for clients that can switch to official play in the same process.
++	if (!g_pVanillaCompatibility->GetVanillaCompatibility() && !g_pVanillaCompatibility->HasEastStarMenu())
+ 		module.Offset(0x18ED17).NOP(6);
+ }
+diff --git a/mods/Northstar.Client/mod.json b/mods/Northstar.Client/mod.json
+index 2947399..4b713ba 100644
+--- a/mods/Northstar.Client/mod.json
++++ b/mods/Northstar.Client/mod.json
+@@ -113,6 +113,13 @@
+ 				"Before": "AddNorthstarConnectWithPasswordMenu"
+ 			}
+ 		},
++		{
++			"Path": "ui/menu_eaststar_welcome.nut",
++			"RunOn": "UI",
++			"UICallback": {
++				"Before": "AddEastStarWelcomeDialog"
++			}
++		},
+ 		{
+ 			"Path": "ui/menu_ns_custom_match_settings_categories.nut",
+ 			"RunOn": "UI",
+diff --git a/mods/Northstar.Client/mod/materials/vgui/eaststar_welcome.vmt b/mods/Northstar.Client/mod/materials/vgui/eaststar_welcome.vmt
+new file mode 100644
+index 0000000..9bd4722
+--- /dev/null
++++ b/mods/Northstar.Client/mod/materials/vgui/eaststar_welcome.vmt
+@@ -0,0 +1,11 @@
++"Basic"
++{
++	"$basetexture" "vgui/eaststar_welcome"
++	"$translucent" 1
++	"$vertexcolor" 1
++	"$vertexalpha" 1
++	"$no_fullbright" 1
++	"$ignorez" 1
++	"$nolod" 1
++	"$SHADERSRGBREAD360" 1
++}
+diff --git a/mods/Northstar.Client/mod/resource/ui/menus/eaststar_welcome.menu b/mods/Northstar.Client/mod/resource/ui/menus/eaststar_welcome.menu
+new file mode 100644
+index 0000000..188078e
+--- /dev/null
++++ b/mods/Northstar.Client/mod/resource/ui/menus/eaststar_welcome.menu
+@@ -0,0 +1,18 @@
++#base "eaststar_welcome_fonts.res"
++#base "dialog_announcement.menu"
++
++"resource/ui/menus/dialog.menu"
++{
++	menu
++	{
++		DialogHeader
++		{
++			zpos	2
++			allcaps	0
++		}
++		DialogMessage
++		{
++			zpos	2
++		}
++	}
++}
+diff --git a/mods/Northstar.Client/mod/resource/ui/menus/eaststar_welcome_fonts.res b/mods/Northstar.Client/mod/resource/ui/menus/eaststar_welcome_fonts.res
+new file mode 100644
+index 0000000..6591a98
+--- /dev/null
++++ b/mods/Northstar.Client/mod/resource/ui/menus/eaststar_welcome_fonts.res
+@@ -0,0 +1,14 @@
++"resource/ui/menus/dialog.menu"
++{
++	menu
++	{
++		DialogHeader
++		{
++			font	DefaultBold_41
++		}
++		DialogMessage
++		{
++			font	Default_28
++		}
++	}
++}
+diff --git a/mods/Northstar.Client/mod/resource/ui/menus/main.menu b/mods/Northstar.Client/mod/resource/ui/menus/main.menu
+index 56198d9..6d45178 100644
+--- a/mods/Northstar.Client/mod/resource/ui/menus/main.menu
++++ b/mods/Northstar.Client/mod/resource/ui/menus/main.menu
+@@ -54,6 +54,25 @@ resource/ui/menus/main.menu
+ 			pin_to_sibling_corner CENTER
+ 		}
+ 
++		EastStarLogo
++		{
++			ControlName ImagePanel
++			image "vgui/eaststar_welcome"
++			scaleImage 1
++			drawColor "255 255 255 255"
++			wide 480
++			tall 120
++			xpos -215
++			ypos -81
++			zpos 5
++			visible 1
++			enabled 0
++
++			pin_to_sibling TitleRui
++			pin_corner_to_sibling TOP_RIGHT
++			pin_to_sibling_corner BOTTOM_RIGHT
++		}
++
+ 		TrialLabel
+ 		{
+ 			ControlName Label
+@@ -61,9 +80,9 @@ resource/ui/menus/main.menu
+ 			ypos -190
+ 			auto_wide_tocontents 1
+ 			auto_tall_tocontents 1
+-			labelText "#TRIAL_MODE"
++			labelText ""
+ 			font DefaultBold_65
+-			visible 1
++			visible 0
+ 			fgcolor_override "254 184 0 255"
+ 
+ 			pin_to_sibling TitleRui
+@@ -134,7 +153,7 @@ resource/ui/menus/main.menu
+ 			font Default_21
+ 			textAlignment east
+ 			allcaps 0
+-			visible 1
++			visible 0
+ 			fgcolor_override "101 109 208 255"
+ 			pin_to_sibling VersionDisplay
+ 			pin_corner_to_sibling TOP_LEFT
+diff --git a/mods/Northstar.Client/mod/resource/ui/menus/modlist.menu b/mods/Northstar.Client/mod/resource/ui/menus/modlist.menu
+index bd350a3..bd0c164 100644
+--- a/mods/Northstar.Client/mod/resource/ui/menus/modlist.menu
++++ b/mods/Northstar.Client/mod/resource/ui/menus/modlist.menu
+@@ -29,6 +29,21 @@ resource/ui/menus/modlist.menu
+ 			labelText			"#MENU_TITLE_MODS"
+ 		}
+ 
++		EastStarVersionLabel
++		{
++			ControlName			Label
++			xpos				900
++			ypos				68
++			wide				950
++			tall				36
++			visible				1
++			labelText			""
++			font				Default_23
++			textAlignment		east
++			allcaps				0
++			fgcolor_override	"255 204 51 255"
++		}
++
+ 		ImgTopBar
+ 		{
+ 			ControlName			ImagePanel
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
+index 202967c..c08b7b3 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
+@@ -99,6 +99,11 @@ global function OpenReviewTermsDialog
+ global function ClassicMusic_OnChange
+ global function IsClassicMusicAvailable
+ 
++struct
++{
++	int eastStarInboxLootOnOpen = 0
++} file
++
+ void function UICodeCallback_CloseAllMenus()
+ {
+ 	printt( "UICodeCallback_CloseAllMenus" )
+@@ -242,6 +247,7 @@ void function UICodeCallback_LevelLoadingFinished( bool error )
+ void function UICodeCallback_LevelInit( string levelname )
+ {
+ 	Assert( IsConnected() )
++	file.eastStarInboxLootOnOpen = 0
+ 
+ 	StopVideo()
+ 
+@@ -1281,12 +1287,24 @@ void function AddPanelEventHandler( var panel, int event, void functionref() fun
+ 		uiGlobal.panelData[ panel ].hideFunc = func
+ }
+ 
++bool function EastStar_IsLocalInboxTrackingActive( var menu )
++{
++	return GetConVarBool( "ns_eaststar_enabled" ) && ( "InboxFrontMenu" in uiGlobal.menus ) && menu == GetMenu( "InboxFrontMenu" ) && IsConnected() && IsPersistenceAvailable() && GetUIPlayer() != null
++}
++
+ // TODO: Get a real on open event from code?
+ void function OpenMenuWrapper( var menu, bool focusDefault )
+ {
+ 	OpenMenu( menu )
+ 	printt( Hud_GetHudName( menu ), "menu opened" )
+ 
++	if ( EastStar_IsLocalInboxTrackingActive( menu ) )
++	{
++		int lootCount = PlayerRandomUnlock_GetTotal( GetUIPlayer() )
++		if ( lootCount > file.eastStarInboxLootOnOpen )
++			file.eastStarInboxLootOnOpen = lootCount
++	}
++
+ 	Assert( menu in uiGlobal.menuData )
+ 	if ( uiGlobal.menuData[ menu ].openFunc != null )
+ 	{
+@@ -1306,6 +1324,14 @@ void function CloseMenuWrapper( var menu )
+ 	CloseMenu( menu )
+ 	printt( Hud_GetHudName( menu ), "menu closed" )
+ 
++	if ( EastStar_IsLocalInboxTrackingActive( menu ) )
++	{
++		int lootOnOpen = file.eastStarInboxLootOnOpen
++		file.eastStarInboxLootOnOpen = 0
++		if ( lootOnOpen > 0 && PlayerRandomUnlock_GetTotal( GetUIPlayer() ) == 0 )
++			NSEastStarSyncLocalInbox()
++	}
++
+ 	Assert( menu in uiGlobal.menuData )
+ 	if ( uiGlobal.menuData[ menu ].closeFunc != null )
+ 	{
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/atlas_auth.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/atlas_auth.nut
+index b7d75eb..8891ad1 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/atlas_auth.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/atlas_auth.nut
+@@ -2,6 +2,9 @@ global function AtlasAuthDialog
+ 
+ void function AtlasAuthDialog()
+ {
++	if ( NSEastStarMenuEnabled() )
++		return
++
+ 	thread AtlasAuthDialog_Threaded()
+ }
+ 
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/controller_prompts.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/controller_prompts.nut
+index 503a328..404a48f 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/controller_prompts.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/controller_prompts.nut
+@@ -10,6 +10,9 @@ string function ControllerButtonToStr( int buttonID )
+ 
+ 		case BUTTON_X:
+ 			return "%[X_BUTTON|]%"
++
++		case BUTTON_START:
++			return "%[START|]%"
+ 	}
+ 	unreachable
+ }
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_eaststar_welcome.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_eaststar_welcome.nut
+new file mode 100644
+index 0000000..0a55587
+--- /dev/null
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_eaststar_welcome.nut
+@@ -0,0 +1,79 @@
++untyped
++
++global function AddEastStarWelcomeDialog
++global function InitEastStarWelcomeDialog
++global function OpenEastStarWelcomeDialog
++
++global const int EASTSTAR_WELCOME_VERSION = 1
++global const string EASTSTAR_WELCOME_HEADER = "欢迎来到EastStar！"
++global const string EASTSTAR_WELCOME_BODY = "\n这是一个 NorthStar 的二次开发项目，理论支持全部的NorthStar模组，\n如果您遇到问题欢迎联系，在此感谢所有NorthStar开发者。\n\n为了帮你更快的开始，我们为你解锁了所有的付费内容，\n还准备了5000点启动资金，玩的开心！\n\nQQ 交流群： 109 560 3719"
++
++struct
++{
++	var menu
++} file
++
++void function AddEastStarWelcomeDialog()
++{
++	AddMenu( "EastStarWelcomeDialog", $"resource/ui/menus/eaststar_welcome.menu", InitEastStarWelcomeDialog )
++}
++
++void function InitEastStarWelcomeDialog()
++{
++	file.menu = GetMenu( "EastStarWelcomeDialog" )
++	uiGlobal.menuData[ file.menu ].isDialog = true
++	AddEventHandlerToButtonClass( file.menu, "DialogButtonClass", UIE_CLICK, OnEastStarWelcomeDismissButton )
++	AddMenuEventHandler( file.menu, eUIEvent.MENU_NAVIGATE_BACK, DismissEastStarWelcome )
++}
++
++void function OpenEastStarWelcomeDialog()
++{
++	if ( file.menu == null || uiGlobal.activeMenu == file.menu )
++		return
++
++	DialogData dialogData
++	dialogData.menu = file.menu
++	dialogData.header = EASTSTAR_WELCOME_HEADER
++	dialogData.message = EASTSTAR_WELCOME_BODY
++	dialogData.image = $"ui/menu/common/dialog_announcement_1"
++
++	AddDialogButton( dialogData, "#OK", null, "", true )
++	AddDialogFooter( dialogData, "#A_BUTTON_SELECT" )
++	AddDialogFooter( dialogData, "#B_BUTTON_DISMISS_RUI" )
++	OpenDialog( dialogData )
++}
++
++void function OnEastStarWelcomeDismissButton( var button )
++{
++	DismissEastStarWelcome()
++}
++
++void function DismissEastStarWelcome()
++{
++	if ( uiGlobal.activeMenu == file.menu )
++		CloseActiveMenu()
++
++	if ( !IsFullyConnected() )
++		return
++
++	if ( uiGlobal.announcementVersionSeen < EASTSTAR_WELCOME_VERSION )
++		uiGlobal.announcementVersionSeen = EASTSTAR_WELCOME_VERSION
++
++	if ( GetCurrentPlaylistName() != "private_match" )
++	{
++		ClientCommand( "SetAnnouncementVersionSeen " + string( EASTSTAR_WELCOME_VERSION ) )
++		#if !VANILLA
++			thread EastStar_PersistWelcomeSeenAfterDelay()
++		#endif
++	}
++}
++
++#if !VANILLA
++void function EastStar_PersistWelcomeSeenAfterDelay()
++{
++	WaitFrame()
++	WaitFrame()
++	if ( GetConVarBool( "ns_eaststar_enabled" ) && IsLobby() && IsFullyConnected() )
++		NSEastStarSyncLocalInbox()
++}
++#endif
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+index 24c35c8..a9842ab 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+@@ -1159,14 +1159,30 @@ void function UpdateAnnouncementDialog()
+ 			if ( uiGlobal.announcementVersionSeen == -1 )
+ 				uiGlobal.announcementVersionSeen = player.GetPersistentVarAsInt( "announcementVersionSeen" )
+ 
+-			int announcementVersion = GetConVarInt( "announcementVersion" )
+-			if ( announcementVersion > uiGlobal.announcementVersionSeen )
+-			{
+-				OpenAnnouncementDialog()
+-			}
+-			else if ( uiGlobal.activeMenu != "AnnouncementDialog" && ShouldShowEmotesAnnouncement( player ) )
++			#if !VANILLA
++				if ( GetConVarBool( "ns_eaststar_enabled" ) )
++				{
++					if ( EASTSTAR_WELCOME_VERSION > uiGlobal.announcementVersionSeen )
++					{
++						OpenEastStarWelcomeDialog()
++					}
++					else if ( uiGlobal.activeMenu != GetMenu( "EastStarWelcomeDialog" ) && uiGlobal.activeMenu != GetMenu( "AnnouncementDialog" ) && ShouldShowEmotesAnnouncement( player ) )
++					{
++						OpenCommsIntroDialog()
++					}
++				}
++				else
++			#endif
+ 			{
+-				OpenCommsIntroDialog()
++				int announcementVersion = GetConVarInt( "announcementVersion" )
++				if ( announcementVersion > uiGlobal.announcementVersionSeen )
++				{
++					OpenAnnouncementDialog()
++				}
++				else if ( uiGlobal.activeMenu != "AnnouncementDialog" && ShouldShowEmotesAnnouncement( player ) )
++				{
++					OpenCommsIntroDialog()
++				}
+ 			}
+ 		}
+ 
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_main.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_main.nut
+index a6a0bb2..56962df 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_main.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_main.nut
+@@ -53,9 +53,8 @@ void function InitMainMenu()
+ 		AddMenuFooterOption( menu, BUTTON_A, "#A_BUTTON_SELECT", "" )
+ 	#endif // PC_PROG
+ 
+-	#if VANILLA
++	if ( ( VANILLA != 0 ) || NSEastStarMenuEnabled() )
+ 		AddMenuFooterOption( menu, BUTTON_X, "#X_BUTTON_INBOX_ACCEPT", "#INBOX_ACCEPT", OpenDataCenterDialog, IsDataCenterFooterValid, UpdateDataCenterFooter )
+-	#endif
+ 
+ 	#if DEV
+ 		if ( DevStartPoints() )
+@@ -76,7 +75,10 @@ void function OnMainMenu_Open()
+ 	EndSignal( uiGlobal.signalDummy, "EndOnMainMenu_Open" )
+ 
+ 	#if !VANILLA
+-		SetConVarString( "communities_hostname", "" ) // disable communities due to crash exploits that are still possible through it
++		if ( NSEastStarMenuEnabled() )
++			NSPrepareEastStarMenu()
++		else
++			SetConVarString( "communities_hostname", "" ) // disable communities due to crash exploits that are still possible through it
+ 	#endif
+ 
+ 	UpdatePromoData() // On script restarts this gives us the last data until the new request is complete
+@@ -99,7 +101,7 @@ void function OnMainMenu_Open()
+ 	}
+ 
+ 	// do agree to ns remote auth dialog
+-	if ( !GetConVarBool( "ns_has_agreed_to_send_token" ) )
++	if ( !NSEastStarMenuEnabled() && !GetConVarBool( "ns_has_agreed_to_send_token" ) )
+ 		NorthstarMasterServerAuthDialog()
+ 
+ 	#if PC_PROG
+@@ -153,7 +155,7 @@ void function NorthstarMasterServerAuthDialogAgree()
+ 	int oldValue = GetConVarInt( "ns_has_agreed_to_send_token" )
+ 	SetConVarInt( "ns_has_agreed_to_send_token", NS_AGREED_TO_SEND_TOKEN )
+ 
+-	if ( oldValue != 0 && oldValue != NS_AGREED_TO_SEND_TOKEN )
++	if ( !NSEastStarMenuEnabled() && oldValue != 0 && oldValue != NS_AGREED_TO_SEND_TOKEN )
+ 	{
+ 		DialogData dialogData
+ 		dialogData.header = "#DIALOG_TITLE_INSTALLED_NORTHSTAR"
+@@ -169,7 +171,7 @@ void function NorthstarMasterServerAuthDialogDisagree()
+ 	int oldValue = GetConVarInt( "ns_has_agreed_to_send_token" )
+ 	SetConVarInt( "ns_has_agreed_to_send_token", NS_DISAGREED_TO_SEND_TOKEN )
+ 
+-	if ( oldValue != 0 && oldValue != NS_DISAGREED_TO_SEND_TOKEN )
++	if ( !NSEastStarMenuEnabled() && oldValue != 0 && oldValue != NS_DISAGREED_TO_SEND_TOKEN )
+ 	{
+ 		DialogData dialogData
+ 		dialogData.header = "#DIALOG_TITLE_INSTALLED_NORTHSTAR"
+@@ -654,9 +656,8 @@ void function UpdateTrialLabel()
+ 	// bool isTrialVersion
+ 	// bool lastIsTrialVersion = Script_IsRunningTrialVersion()
+ 
+-	Hud_SetColor( file.trialLabel, 101, 109, 207, 255 )
+-	Hud_SetText( file.trialLabel, "+ NORTHSTAR" )
+-	Hud_SetVisible( file.trialLabel, true )
++	Hud_SetText( file.trialLabel, "" )
++	Hud_SetVisible( file.trialLabel, false )
+ 	// while ( GetTopNonDialogMenu() == file.menu )
+ 	// {
+ 	// 	isTrialVersion = Script_IsRunningTrialVersion()
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut
+index aa4c87d..4744884 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut
+@@ -2,6 +2,7 @@ untyped
+ 
+ global function AddNorthstarModMenu
+ global function AddNorthstarModMenu_MainMenuFooter
++global function AdvanceToModListMenu
+ global function ReloadMods
+ 
+ struct panelContent
+@@ -47,13 +48,14 @@ void function AddNorthstarModMenu()
+ 
+ void function AddNorthstarModMenu_MainMenuFooter()
+ {
+-	string controllerStr = PrependControllerPrompts( BUTTON_Y, "#MENU_TITLE_MODS" )
+-	AddMenuFooterOption( GetMenu( "MainMenu" ), BUTTON_Y, controllerStr, "#MENU_TITLE_MODS", AdvanceToModListMenu )
++	string controllerStr = PrependControllerPrompts( BUTTON_START, "#MENU_TITLE_MODS" )
++	AddMenuFooterOption( GetMenu( "MainMenu" ), BUTTON_START, controllerStr, "#MENU_TITLE_MODS", AdvanceToModListMenu )
+ }
+ 
+ void function AdvanceToModListMenu( var button )
+ {
+-	AdvanceMenu( GetMenu( "ModListMenu" ) )
++	if ( GetActiveMenu() == GetMenu( "MainMenu" ) )
++		AdvanceMenu( GetMenu( "ModListMenu" ) )
+ }
+ 
+ void function InitModMenu()
+@@ -61,6 +63,13 @@ void function InitModMenu()
+ 	file.menu = GetMenu( "ModListMenu" )
+ 	file.panels = GetElementsByClassname( file.menu, "ModSelectorPanel" )
+ 
++	string modsVersionString = "v" + NSGetModInformation( "Northstar.Client" )[ 0 ].version
++	string nativeVersionString = "v" + NS_VERSION_MAJOR + "." + NS_VERSION_MINOR + "." + NS_VERSION_PATCH
++	if ( NS_VERSION_DEV > 0 )
++		nativeVersionString += "." + NS_VERSION_DEV + "+dev"
++	string versionText = "EastStar  |  " + ( nativeVersionString != modsVersionString ? "Core: " + modsVersionString + "  |  Launcher: " + nativeVersionString : modsVersionString )
++	Hud_SetText( Hud_GetChild( file.menu, "EastStarVersionLabel" ), versionText )
++
+ 	var rui = Hud_GetRui( Hud_GetChild( file.menu, "WarningLegendImage" ) )
+ 	RuiSetImage( rui, "basicImage", $"ui/menu/common/dialog_error" )
+ 
+@@ -101,6 +110,8 @@ void function InitModMenu()
+ 	// Footers
+ 	AddMenuFooterOption( file.menu, BUTTON_B, "#B_BUTTON_BACK", "#BACK" )
+ 	AddMenuFooterOption( file.menu, BUTTON_X, PrependControllerPrompts( BUTTON_X, "#RELOAD_MODS" ), "#RELOAD_MODS", OnReloadModsButtonPressed )
++	string settingsLabel = "Mod " + Localize( "#MENU_HEADER_SETTINGS" )
++	AddMenuFooterOption( file.menu, BUTTON_SHOULDER_RIGHT, "RB " + settingsLabel, settingsLabel, OnModSettingsButtonPressed )
+ 	AddMenuFooterOption(
+ 		file.menu,
+ 		BUTTON_BACK,
+@@ -240,6 +251,11 @@ void function OnReloadModsButtonPressed( var button )
+ 	ReloadMods()
+ }
+ 
++void function OnModSettingsButtonPressed( var button )
++{
++	AdvanceMenu( GetMenu( "ModSettings" ) )
++}
++
+ void function OnAuthenticationAgreementButtonPressed( var button )
+ {
+ 	NorthstarMasterServerAuthDialog()
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_setversionlabel.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_setversionlabel.nut
+index eb7ae2e..ac73788 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_setversionlabel.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_setversionlabel.nut
+@@ -5,16 +5,7 @@ void function NS_SetVersionLabel()
+ {
+ 	var mainMenu = GetMenu( "MainMenu" )
+ 	var versionLabel = GetElementsByClassname( mainMenu, "nsVersionClass" )[ 0 ]
+-	// construct first version string from Northstar.Client version
+-	string modsVersionString = "v" + NSGetModInformation( "Northstar.Client" )[ 0 ].version
+-	// construct second version string from constants given by native
+-	string nativeVersionString = "v" + NS_VERSION_MAJOR + "." + NS_VERSION_MINOR + "." + NS_VERSION_PATCH
+-	if ( NS_VERSION_DEV > 0 )
+-		nativeVersionString += "." + NS_VERSION_DEV + "+dev"
+-
+-	if ( nativeVersionString != modsVersionString )
+-		Hud_SetText( versionLabel, "Core: " + modsVersionString + "\nLauncher: " + nativeVersionString )
+-	else
+-		Hud_SetText( versionLabel, modsVersionString )
++	Hud_SetText( versionLabel, "" )
++	Hud_SetVisible( versionLabel, false )
+ }
+ 
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+index a1e4b83..b867b6a 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+@@ -11,6 +11,14 @@ global bool isOnMainMenu = false
+ // defining this here because it's the only place it's used rn, custom const for a hook in launcher
+ global const WEBBROWSER_FLAG_FORCEEXTERNAL = 1 << 1 // 2
+ 
++enum eEastStarMenuTarget
++{
++	NONE,
++	OFFICIAL_MULTIPLAYER,
++	FRONTIER_DEFENSE,
++	EASTSTAR
++}
++
+ struct
+ {
+ 	var menu
+@@ -32,6 +40,8 @@ struct
+ 
+ 	bool installing = false
+ 	bool stopNSLocalAuth = false
++	bool switchingMode = false
++	bool modMenuShortcutRegistered = false
+ } file
+ 
+ const DEBUG_PERMISSIONS = false
+@@ -81,19 +91,28 @@ void function InitMainMenuPanel()
+ 	headerIndex++
+ 	buttonIndex = 0
+ 	var multiplayerHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MULTIPLAYER_ALLCAPS" )
+-	#if VANILLA
++	if ( NSEastStarMenuEnabled() )
++	{
+ 		file.mpButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MULTIPLAYER_LAUNCH" )
+ 		Hud_AddEventHandler( file.mpButton, UIE_CLICK, OnPlayMPButton_Activate )
+-		file.fdButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#GAMEMODE_COOP" )
++		file.fdButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MULTIPLAYER_LAUNCH_FD" )
+ 		Hud_AddEventHandler( file.fdButton, UIE_CLICK, OnPlayFDButton_Activate )
+-	#else
+-		// "Launch Multiplayer" button removed because we don't support vanilla yet :clueless:
+-		// file.mpButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MULTIPLAYER_LAUNCH" )
+-		// Hud_AddEventHandler( file.mpButton, UIE_CLICK, OnPlayMPButton_Activate )
+-		file.fdButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_LAUNCH_NORTHSTAR" )
+-		Hud_AddEventHandler( file.fdButton, UIE_CLICK, OnPlayNSButton_Activate )
+-		Hud_SetLocked( file.fdButton, true )
+-	#endif
++		var eastStarButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "啓動 EastStar" )
++		Hud_AddEventHandler( eastStarButton, UIE_CLICK, OnPlayNSButton_Activate )
++	}
++	else
++	{
++		#if VANILLA
++			file.mpButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MULTIPLAYER_LAUNCH" )
++			Hud_AddEventHandler( file.mpButton, UIE_CLICK, OnPlayMPButton_Activate )
++			file.fdButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#GAMEMODE_COOP" )
++			Hud_AddEventHandler( file.fdButton, UIE_CLICK, OnPlayFDButton_Activate )
++		#else
++			file.fdButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_LAUNCH_NORTHSTAR" )
++			Hud_AddEventHandler( file.fdButton, UIE_CLICK, OnPlayNSButton_Activate )
++			Hud_SetLocked( file.fdButton, true )
++		#endif
++	}
+ 
+ 	headerIndex++
+ 	buttonIndex = 0
+@@ -110,10 +129,6 @@ void function InitMainMenuPanel()
+ 		Hud_AddEventHandler( videoButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "VideoMenu" ) ) )
+ 	#endif
+ 
+-	// MOD SETTINGS
+-	var modSettingsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MOD_SETTINGS" )
+-	Hud_AddEventHandler( modSettingsButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "ModSettings" ) ) )
+-
+ 	var spotlightLargeButton = Hud_GetChild( file.spotlightPanel, "SpotlightLarge" )
+ 	spotlightLargeButton.SetNavLeft( file.spButtons[ 0 ] )
+ 
+@@ -152,6 +167,12 @@ void function OnShowMainMenuPanel()
+ 	Signal( uiGlobal.signalDummy, "EndShowMainMenuPanel" )
+ 	EndSignal( uiGlobal.signalDummy, "EndShowMainMenuPanel" )
+ 
++	if ( !file.modMenuShortcutRegistered )
++	{
++		RegisterButtonPressedCallback( BUTTON_START, AdvanceToModListMenu )
++		file.modMenuShortcutRegistered = true
++	}
++
+ 	foreach ( button in file.menuButtons )
+ 	{
+ 		int buttonID = int( Hud_GetScriptID( button ) )
+@@ -177,11 +198,20 @@ void function OnShowMainMenuPanel()
+ 	#endif // PS4_PROG
+ 
+ 	UpdateSPButtons()
+-	#if VANILLA
+-		thread UpdatePlayButton( file.mpButton )
+-	#else
+-		thread UpdatePlayButton( file.fdButton )
+-	#endif
++	if ( NSEastStarMenuEnabled() )
++	{
++		int target = NSConsumeEastStarMenuTarget()
++		if ( target != eEastStarMenuTarget.NONE )
++			thread LaunchEastStarMenuTarget( target )
++	}
++	else
++	{
++		#if VANILLA
++			thread UpdatePlayButton( file.mpButton )
++		#else
++			thread UpdatePlayButton( file.fdButton )
++		#endif
++	}
+ 	thread MonitorTrialVersionChange()
+ 
+ 	#if DURANGO_PROG
+@@ -213,6 +243,11 @@ void function EnableCheckPlus()
+ 
+ void function OnHideMainMenuPanel()
+ {
++	if ( file.modMenuShortcutRegistered )
++	{
++		DeregisterButtonPressedCallback( BUTTON_START, AdvanceToModListMenu )
++		file.modMenuShortcutRegistered = false
++	}
+ 	Signal( uiGlobal.signalDummy, "EndShowMainMenuPanel" )
+ }
+ 
+@@ -566,6 +601,12 @@ void function TryUnlockNorthstarButton()
+ 
+ void function OnPlayFDButton_Activate( var button )
+ {
++	if ( NSEastStarMenuEnabled() )
++	{
++		SelectEastStarMenuTarget( eEastStarMenuTarget.FRONTIER_DEFENSE )
++		return
++	}
++
+ 	if ( file.mpButtonActivateFunc == null )
+ 		printt( "file.mpButtonActivateFunc is null" )
+ 
+@@ -579,34 +620,172 @@ void function OnPlayFDButton_Activate( var button )
+ 
+ void function OnPlayNSButton_Activate( var button )
+ {
++	if ( NSEastStarMenuEnabled() )
++	{
++		SelectEastStarMenuTarget( eEastStarMenuTarget.EASTSTAR )
++		return
++	}
++
+ 	if ( !Hud_IsLocked( button ) )
+ 	{
+ 		SetConVarString( "communities_hostname", "" ) // disable communities due to crash exploits that are still possible through it
+-		NSTryAuthWithLocalServer()
+ 		thread TryAuthWithLocalServer()
+ 	}
+ }
+ 
+-void function TryAuthWithLocalServer()
++void function SelectEastStarMenuTarget( int target )
+ {
++	if ( file.switchingMode || IsConnected() || GetTopNonDialogMenu() != file.menu )
++		return
++
++	bool official = target != eEastStarMenuTarget.EASTSTAR
++	if ( official == ( VANILLA != 0 ) )
++	{
++		file.switchingMode = true
++		thread LaunchEastStarMenuTarget( target )
++		return
++	}
++
++	if ( !NSQueueEastStarMenuTarget( target ) )
++	{
++		ShowEastStarMenuError( "Please wait for the current connection to finish, then try again." )
++		return
++	}
++
++	file.switchingMode = true
++	ClientCommand( "reload_localization" )
++	if ( !official )
++		ClientCommand( "loadPlaylists" )
++	ClientCommand( "uiscript_reset" )
++}
++
++void function LaunchEastStarMenuTarget( int target )
++{
++	file.switchingMode = true
++	OnThreadEnd(
++		function() : ()
++		{
++			file.switchingMode = false
++		}
++	)
++	WaitFrame()
++	if ( IsConnected() || GetTopNonDialogMenu() != file.menu )
++		return
++
++	if ( target != eEastStarMenuTarget.EASTSTAR )
++	{
++		float deadline = Time() + 15.0
++		while ( GetConVarInt( "mp_allowed" ) == -1 && ( !Origin_IsEnabled() || Origin_IsOnline() ) && Time() < deadline )
++		{
++			WaitFrame()
++			if ( GetTopNonDialogMenu() != file.menu )
++				return
++		}
++
++		if ( Origin_IsEnabled() && !Origin_IsOnline() )
++			ShowEastStarMenuError( "#ORIGIN_IS_OFFLINE" )
++		else if ( GetConVarInt( "mp_allowed" ) == -1 )
++			ShowEastStarMenuError( "#CONTACTING_RESPAWN_SERVERS" )
++		else if ( !IsStryderAllowingMP() )
++			ShowEastStarMenuError( "#MULTIPLAYER_NOT_AVAILABLE" )
++		else if ( !Origin_IsUpToDate() )
++			ShowEastStarMenuError( "#ORIGIN_UPDATE_AVAILABLE" )
++		else
++		{
++			foreach ( ModInfo mod in NSGetModsInformation() )
++			{
++				if ( mod.enabled && mod.requiredOnClient )
++				{
++					ShowEastStarMenuError( "#HAS_NON_VANILLA_MODS" )
++					return
++				}
++			}
++			Lobby_SetAutoFDOpen( target == eEastStarMenuTarget.FRONTIER_DEFENSE )
++			LaunchMP()
++		}
++		return
++	}
++
++	if ( GetConVarInt( "ns_has_agreed_to_send_token" ) != NS_AGREED_TO_SEND_TOKEN )
++	{
++		NorthstarMasterServerAuthDialog()
++		WaitFrame()
++		while ( GetActiveMenu() != file.menu && GetTopNonDialogMenu() == file.menu )
++			WaitFrame()
++		if ( GetActiveMenu() != file.menu || GetConVarInt( "ns_has_agreed_to_send_token" ) != NS_AGREED_TO_SEND_TOKEN )
++			return
++	}
++
++	TryAuthWithLocalServer( true )
++}
++
++bool function AuthenticateWithEastStarMaster( DialogData progress )
++{
++	float deadline = Time() + 20.0
++	bool authStarted = NSBeginEastStarMasterAuth()
++	while ( ( !authStarted || !NSIsMasterServerAuthenticated() ) && Time() < deadline )
++	{
++		WaitFrame()
++		if ( file.stopNSLocalAuth || !IsDialogActive( progress ) )
++			return false
++		if ( !authStarted )
++			authStarted = NSBeginEastStarMasterAuth()
++	}
++	string errorMessage = ""
++	if ( !authStarted )
++	{
++		printt( "[EastStar auth] Timed out waiting for EA login credentials; no request was started." )
++		errorMessage = "EastStar could not start authentication. See the console for details."
++	}
++	else if ( !NSIsMasterServerAuthenticated() )
++	{
++		printt( "[EastStar auth] The request was started but did not finish before the menu timeout." )
++		errorMessage = "EastStar authentication timed out. See the console for details."
++	}
++	else if ( !NSGetMasterServerAuthResult().success )
++		errorMessage = "EastStar authentication failed. See the console for details."
++	else
++	{
++		printt( "[EastStar auth] Player authenticated; opening the community lobby." )
++		return true
++	}
++
++	CloseActiveMenu()
++	ShowEastStarMenuError( errorMessage )
++	return false
++}
++
++void function ShowEastStarMenuError( string message )
++{
++	DialogData dialogData
++	dialogData.header = "#ERROR"
++	dialogData.message = message
++	AddDialogButton( dialogData, "#OK" )
++	OpenDialog( dialogData )
++}
++
++void function TryAuthWithLocalServer( bool authenticateEastStar = false )
++{
++	file.stopNSLocalAuth = false
+ 	DialogData dialogData
+ 	dialogData.showSpinner = true
+ 	dialogData.header = "#CONNECTING"
+-	dialogData.message = "#DIALOG_AUTHENTICATING_MASTERSERVER" // probably isn't actually what's going on here but makes more sense to the user
++	dialogData.message = "#DIALOG_AUTHENTICATING_MASTERSERVER"
+ 
+ 	AddDialogButton( dialogData, "#CANCEL", CancelNSLocalAuth )
+ 	AddDialogFooter( dialogData, "#A_BUTTON_SELECT" )
+ 
+ 	OpenDialog( dialogData )
+ 
++	if ( authenticateEastStar && !AuthenticateWithEastStarMaster( dialogData ) )
++		return
++
++	NSTryAuthWithLocalServer()
+ 	while ( NSIsAuthenticatingWithServer() )
+ 	{
+-		if ( file.stopNSLocalAuth )
+-		{
+-			file.stopNSLocalAuth = false
+-			return
+-		}
+ 		WaitFrame()
++		if ( file.stopNSLocalAuth || !IsDialogActive( dialogData ) )
++			return
+ 	}
+ 
+ 	if ( NSWasAuthSuccessful() )
+@@ -643,6 +822,12 @@ void function CancelNSLocalAuth()
+ 
+ void function OnPlayMPButton_Activate( var button )
+ {
++	if ( NSEastStarMenuEnabled() )
++	{
++		SelectEastStarMenuTarget( eEastStarMenuTarget.OFFICIAL_MULTIPLAYER )
++		return
++	}
++
+ 	if ( file.mpButtonActivateFunc == null )
+ 		printt( "file.mpButtonActivateFunc is null" )
+ 

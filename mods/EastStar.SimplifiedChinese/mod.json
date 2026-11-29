@@ -1,0 +1,7 @@
+{
+  "Name": "EastStar.SimplifiedChinese",
+  "Description": "Simplified Chinese glyphs for the EastStar welcome dialog on Windows.",
+  "Version": "1.1.0",
+  "LoadPriority": 10,
+  "RequiredOnClient": false
+}
