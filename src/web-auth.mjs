@@ -1,4 +1,4 @@
-import { encoder, fail, hash, json, noStore, now, query, randomHex } from './runtime.mjs';
+import { ApiError, encoder, fail, hash, json, noStore, now, query, randomHex } from './runtime.mjs';
 
 const oauthCookie = '__Host-eaststar_oauth';
 const sessionCookie = '__Host-eaststar_web';
@@ -6,6 +6,13 @@ const oauthCallbackPath = '/api/site/auth/callback';
 const oauthLifetime = 600;
 const webSessionLifetime = 8 * 60 * 60;
 const webTokenPattern = /^[a-f0-9]{64}$/;
+const bearerPattern = /^[a-z\d._~+/\-]+=*$/i;
+const exchangeErrors = new Map([
+  ['incorrect_client_credentials', 'oauth_credentials'],
+  ['redirect_uri_mismatch', 'oauth_redirect'],
+  ['bad_verification_code', 'oauth_code'],
+  ['unverified_user_email', 'oauth_email']
+]);
 
 function webCookie(name, value, age) {
   return `${name}=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
@@ -25,7 +32,7 @@ function webRedirect(location, ...cookies) {
 }
 
 export function oauthAvailable(env, url) {
-  return Boolean(env.DB && env.GITHUB_OAUTH_CLIENT_ID && env.GITHUB_OAUTH_CLIENT_SECRET &&
+  return Boolean(env.DB && env.GITHUB_OAUTH_CLIENT_ID?.trim() && env.GITHUB_OAUTH_CLIENT_SECRET?.trim() &&
     url.protocol === 'https:' && url.origin === env.EASTSTAR_SITE_ORIGIN);
 }
 
@@ -54,7 +61,7 @@ export async function startWebLogin(env, url) {
   const challenge = btoa(String.fromCharCode(...digest)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const authorize = new URL('https://github.com/login/oauth/authorize');
   authorize.search = new URLSearchParams({
-    client_id: env.GITHUB_OAUTH_CLIENT_ID,
+    client_id: env.GITHUB_OAUTH_CLIENT_ID.trim(),
     redirect_uri: `${url.origin}${oauthCallbackPath}`,
     scope: 'read:user',
     state,
@@ -69,8 +76,8 @@ async function githubIdentity(env, code, verifier, origin) {
     method: 'POST',
     headers: { Accept: 'application/json' },
     body: new URLSearchParams({
-      client_id: env.GITHUB_OAUTH_CLIENT_ID,
-      client_secret: env.GITHUB_OAUTH_CLIENT_SECRET,
+      client_id: env.GITHUB_OAUTH_CLIENT_ID.trim(),
+      client_secret: env.GITHUB_OAUTH_CLIENT_SECRET.trim(),
       code,
       code_verifier: verifier,
       redirect_uri: `${origin}${oauthCallbackPath}`
@@ -78,19 +85,22 @@ async function githubIdentity(env, code, verifier, origin) {
     redirect: 'error',
     signal: AbortSignal.timeout(8000)
   });
-  if (!exchange.ok) return null;
-  const { access_token: token } = await exchange.json();
-  if (typeof token !== 'string' || !/^[\w]{20,300}$/.test(token)) return null;
+  const payload = await exchange.json();
+  const error = exchangeErrors.get(payload?.error);
+  if (error) fail(502, error);
+  const token = payload?.access_token;
+  if (!exchange.ok || typeof token !== 'string' || token.length > 8192 || !bearerPattern.test(token)) fail(502, 'oauth_exchange');
 
   const response = await fetch('https://api.github.com/user', {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'EastStar-Website' },
     redirect: 'error',
     signal: AbortSignal.timeout(8000)
-  });
-  if (!response.ok) return null;
-  const user = await response.json();
+  }).catch(() => fail(502, 'oauth_profile'));
+  if (!response.ok) fail(502, 'oauth_profile');
+  const user = await response.json().catch(() => fail(502, 'oauth_profile'));
+  if (!user || typeof user !== 'object') fail(502, 'oauth_profile');
   if (!Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== 'string' ||
-      !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(user.login)) return null;
+      !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(user.login)) fail(502, 'oauth_profile');
   return user;
 }
 
@@ -100,18 +110,20 @@ export async function completeWebLogin(request, env, url) {
   if (!oauthAvailable(env, url)) return failed('oauth_unavailable');
   const browser = readWebCookie(request, oauthCookie);
   const state = url.searchParams.get('state');
-  if (!browser || !webTokenPattern.test(state ?? '')) return failed('oauth_failed');
+  if (!browser || !webTokenPattern.test(state ?? '')) return failed('oauth_state');
 
+  let phase = 'oauth_session';
   try {
     const attempt = await query(env.DB, `DELETE FROM site_oauth_attempts WHERE state_hash = ? AND browser_hash = ? AND expires > ?
       RETURNING verifier`, await hash(state), await hash(browser), now()).first();
-    if (!attempt) return failed('oauth_failed');
+    if (!attempt) return failed('oauth_state');
     if (url.searchParams.get('error') === 'access_denied') return failed('oauth_cancelled');
     const code = url.searchParams.get('code');
-    if (!code || code.length > 512) return failed('oauth_failed');
+    if (!code || code.length > 512) return failed('oauth_code');
+    phase = 'oauth_exchange';
     const identity = await githubIdentity(env, code, attempt.verifier, url.origin);
-    if (!identity) return failed('oauth_failed');
 
+    phase = 'oauth_session';
     const token = randomHex(64);
     const previous = readWebCookie(request, sessionCookie);
     await env.DB.batch([
@@ -121,8 +133,8 @@ export async function completeWebLogin(request, env, url) {
         await hash(token), String(identity.id), identity.login, now() + webSessionLifetime)
     ]);
     return webRedirect('/#host', clear, webCookie(sessionCookie, token, webSessionLifetime));
-  } catch {
-    return failed('oauth_failed');
+  } catch (error) {
+    return failed(error instanceof ApiError ? error.code : phase);
   }
 }
 

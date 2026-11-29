@@ -130,3 +130,50 @@ test('registry rejects duplicate endpoints and private IPv4 addresses', () => {
   assert.throws(() => validateRegistry([{ ...entry, host: '127.0.0.1' }]));
   assert.throws(() => validateRegistry([{ ...entry, port: 65536 }]));
 });
+
+test('GitHub OAuth exchanges a bearer token, establishes a session and reports rejected credentials', async t => {
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const origin = 'https://eaststar.example';
+  const env = {
+    DB: db, EASTSTAR_SITE_ORIGIN: origin, EASTSTAR_REVIEWER_GITHUB_IDS: '42',
+    GITHUB_OAUTH_CLIENT_ID: ' example-client ', GITHUB_OAUTH_CLIENT_SECRET: ' example-secret '
+  };
+  const handle = createMaster([], '');
+  const request = (path, options) => handle(new Request(origin + path, options), env);
+  const cookie = (response, name) => response.headers.getSetCookie().find(value => value.startsWith(`${name}=`))?.split(';')[0];
+  const token = 'example.payload.signature';
+  let challenge;
+
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === 'https://github.com/login/oauth/access_token') {
+      const body = options.body;
+      assert.equal(body.get('client_id'), 'example-client');
+      assert.equal(body.get('client_secret'), 'example-secret');
+      assert.equal(body.get('redirect_uri'), `${origin}/api/site/auth/callback`);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body.get('code_verifier')));
+      assert.equal(Buffer.from(digest).toString('base64url'), challenge);
+      return Response.json(body.get('code') === 'test-rejected' ? { error: 'incorrect_client_credentials' } : { access_token: token });
+    }
+    assert.equal(url, 'https://api.github.com/user');
+    assert.equal(options.headers.Authorization, `Bearer ${token}`);
+    return Response.json({ id: 42, login: 'pilot' });
+  });
+
+  async function callback(code) {
+    const start = await request('/api/site/auth/github');
+    const authorize = new URL(start.headers.get('location'));
+    assert.equal(authorize.searchParams.get('client_id'), 'example-client');
+    challenge = authorize.searchParams.get('code_challenge');
+    const params = new URLSearchParams({ state: authorize.searchParams.get('state'), code });
+    return request(`/api/site/auth/callback?${params}`, { headers: { Cookie: cookie(start, '__Host-eaststar_oauth') } });
+  }
+
+  const loggedIn = await callback('test-accepted');
+  assert.equal(loggedIn.headers.get('location'), '/#host');
+  const session = await request('/api/site/session', { headers: { Cookie: cookie(loggedIn, '__Host-eaststar_web') } });
+  assert.deepEqual(await session.json(), { user: { login: 'pilot', canReview: true }, loginAvailable: true });
+  const rejected = await callback('test-rejected');
+  assert.equal(rejected.headers.get('location'), '/?login=oauth_credentials#host');
+  assert.equal(cookie(rejected, '__Host-eaststar_web'), undefined);
+});
