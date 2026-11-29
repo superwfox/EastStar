@@ -5,7 +5,7 @@ const registryIssuesApi = 'https://api.github.com/repos/superwfox/EastStar-Regis
 async function registryIssueRequest(env, deadline, path, method, payload) {
   const body = payload === undefined ? undefined : JSON.stringify(payload);
   const response = await fetch(`${registryIssuesApi}${path}`, {
-    method, body, redirect: 'error', signal: AbortSignal.any([deadline, AbortSignal.timeout(4000)]),
+    method, body, redirect: 'manual', signal: AbortSignal.any([deadline, AbortSignal.timeout(4000)]),
     headers: {
       'Accept': 'application/vnd.github+json',
       'Authorization': `Bearer ${env.EASTSTAR_REGISTRY_ISSUES_TOKEN}`,

@@ -241,7 +241,7 @@ test('new server applications notify the private registry and close the issue af
   const log = t.mock.method(console, 'error', () => {});
   const issuesApi = 'https://api.github.com/repos/superwfox/EastStar-Registry/issues';
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    requests.push({ url, method: options.method, authorization: options.headers.Authorization, body: options.body });
+    requests.push({ url, method: options.method, redirect: options.redirect, authorization: options.headers.Authorization, body: options.body });
     if (options.method === 'POST') {
       issues.push({ number: 24, ...JSON.parse(options.body) });
       throw new Error('GitHub accepted the issue but its response was lost');
@@ -256,7 +256,7 @@ test('new server applications notify the private registry and close the issue af
   await flush();
   assert.equal(log.mock.callCount(), 1);
   assert.deepEqual(requests[0], {
-    url: issuesApi, method: 'POST', authorization: 'Bearer test-token',
+    url: issuesApi, method: 'POST', redirect: 'manual', authorization: 'Bearer test-token',
     body: JSON.stringify({
       title: `新开服申请 ${application.id}`,
       body: `申请编号：${application.id}\n\n[在官网登录并查看审核队列](${origin}/#host)`,
@@ -274,7 +274,7 @@ test('new server applications notify the private registry and close the issue af
   assert.equal(requests[1].method, 'GET');
   assert.ok(requests[1].url.startsWith(`${issuesApi}?`));
   assert.deepEqual(requests[2], {
-    url: `${issuesApi}/24`, method: 'PATCH', authorization: 'Bearer test-token', body: '{"state":"closed"}'
+    url: `${issuesApi}/24`, method: 'PATCH', redirect: 'manual', authorization: 'Bearer test-token', body: '{"state":"closed"}'
   });
   assert.equal((await request('applications', applicant).then(response => response.json())).applications
     .find(row => row.id === application.id).status, 'approved');
