@@ -78,7 +78,7 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN"
           worker_secrets="$(npx --yes wrangler@4 secret list --format json --config .wrangler/worker.jsonc)"
           for secret in GITHUB_OAUTH_CLIENT_SECRET EASTSTAR_SITE_SERVER_KEY; do
-            if ! jq --exit-status --arg name "$secret" 'any(.[]; .name == $name && .type == "secret_text")' <<< "$worker_secrets" > /dev/null; then
+            if ! jq --exit-status --arg name "$secret" 'any(.[]; .name == $name and .type == "secret_text")' <<< "$worker_secrets" > /dev/null; then
               echo "Missing required Worker secret: $secret" >&2
               exit 1
             fi
