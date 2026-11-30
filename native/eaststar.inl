@@ -79,7 +79,7 @@ struct EastStarResponse
 };
 
 EastStarResponse EastStarRequest(const std::string& url, const char* method, const std::string& boot = {},
-	const std::string& playerToken = {}, const std::string* pdata = nullptr, long timeoutMs = 2500L)
+	const std::string& playerToken = {}, const std::string* pdata = nullptr, long timeoutMs = 2500L, const std::string* json = nullptr)
 {
 	EastStarResponse response;
 	if (!url.starts_with("https://"))
@@ -107,6 +107,14 @@ EastStarResponse EastStarRequest(const std::string& url, const char* method, con
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToStringBufferCallback);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
+	if (json)
+	{
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+		headers.Add("Content-Type: application/json");
+		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.values);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json->data());
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(json->size()));
+	}
 	if (pdata)
 	{
 		mime = curl_mime_init(curl);
@@ -325,4 +333,165 @@ static std::string EastStarBoot()
 {
 	std::lock_guard<std::mutex> lock(eastStarRunMutex);
 	return eastStarBootId;
+}
+
+ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target, string reasonHex", "", ScriptContext::SERVER)
+{
+	std::string reporter = g_pSquirrel[context]->getstring(sqvm, 1);
+	std::string target = g_pSquirrel[context]->getstring(sqvm, 2);
+	std::string_view encoded = g_pSquirrel[context]->getstring(sqvm, 3);
+	std::string boot = EastStarBoot();
+	static std::atomic<unsigned> pending = 0;
+	bool queued = false;
+	if (EastStarEnabled() && IsHex(boot, 32) && encoded.size() >= 10 && encoded.size() <= 400 &&
+		encoded.size() % 2 == 0 && IsHex(encoded, encoded.size()) && reporter.size() <= 20 && target.size() <= 20)
+	{
+		if (pending.fetch_add(1) < 16)
+		{
+			std::string reason;
+			for (size_t i = 0; i < encoded.size(); i += 2)
+				reason.push_back(static_cast<char>(EastStarHex.find(encoded[i]) * 16 + EastStarHex.find(encoded[i + 1])));
+			rapidjson::StringBuffer body;
+			rapidjson::Writer<rapidjson::StringBuffer> writer(body);
+			writer.StartObject();
+			writer.Key("reporter");
+			writer.String(reporter.c_str());
+			writer.Key("target");
+			writer.String(target.c_str());
+			writer.Key("reason");
+			writer.String(reason.data(), static_cast<rapidjson::SizeType>(reason.size()));
+			writer.EndObject();
+			try
+			{
+				std::thread([base = std::string(Cvar_ns_masterserver_hostname->GetString()), boot = std::move(boot),
+					reporter = std::move(reporter), json = std::string(body.GetString(), body.GetSize())]
+				{
+					ScopeGuard done([] { pending.fetch_sub(1); });
+					const auto response = EastStarRequest(base + "/server/reports", "POST", boot, {}, nullptr, 3500L, &json);
+					g_pSquirrel[ScriptContext::SERVER]->AsyncCall("EastStarReport_Result", reporter, response.status == 201);
+				}).detach();
+				queued = true;
+			}
+			catch (const std::system_error&)
+			{
+				pending.fetch_sub(1);
+			}
+		}
+		else
+			pending.fetch_sub(1);
+	}
+	g_pSquirrel[context]->pushbool(sqvm, queued);
+	return SQRESULT_NOTNULL;
+}
+
+namespace
+{
+std::vector<std::string> eastStarReportCandidates;
+
+void ReportCommand(const CCommand& args)
+{
+	if (args.ArgC() < 3)
+	{
+		spdlog::info("Usage: !report <player> <reason>. Press Tab to complete a player name.");
+		return;
+	}
+	std::string reason = args.Arg(2);
+	for (int i = 3; i < args.ArgC(); i++)
+	{
+		reason += ' ';
+		reason += args.Arg(i);
+	}
+	if (reason.size() < 5 || reason.size() > 200)
+	{
+		spdlog::info("Enter a sentence explaining the report (5-200 UTF-8 bytes).");
+		return;
+	}
+	if (g_pSquirrel[ScriptContext::CLIENT]->Call("EastStarReport_Send", args.Arg(1), reason) == SQRESULT_ERROR)
+		spdlog::info("Use !report in an active EastStar match with reporting enabled.");
+}
+
+int CompleteReportPlayer(const char* partial, char commands[COMMAND_COMPLETION_MAXITEMS][COMMAND_COMPLETION_ITEM_LENGTH])
+{
+	std::string_view name = partial;
+	if (!name.starts_with("!report "))
+		return 0;
+	name.remove_prefix(8);
+	if (name.starts_with('"'))
+		name.remove_prefix(1);
+	eastStarReportCandidates.clear();
+	g_pSquirrel[ScriptContext::CLIENT]->Call("EastStarReport_FillCandidates");
+	int count = 0;
+	for (const auto& candidate : eastStarReportCandidates)
+	{
+		if (candidate.size() < name.size() || _strnicmp(candidate.c_str(), name.data(), name.size()))
+			continue;
+		const std::string suggestion = "!report \"" + candidate + "\" ";
+		if (suggestion.size() < COMMAND_COMPLETION_ITEM_LENGTH)
+			std::memcpy(commands[count++], suggestion.c_str(), suggestion.size() + 1);
+		if (count == COMMAND_COMPLETION_MAXITEMS)
+			break;
+	}
+	return count;
+}
+}
+
+ADD_SQFUNC("void", NSEastStarReportCandidate, "string name", "", ScriptContext::CLIENT)
+{
+	const std::string_view name = g_pSquirrel[context]->getstring(sqvm, 1);
+	if (!name.empty() && name.find_first_of("\";\\\r\n") == std::string_view::npos)
+		eastStarReportCandidates.emplace_back(name);
+	return SQRESULT_NULL;
+}
+
+ON_DLL_LOAD_CLIENT_RELIESON("client.dll", EastStarReportCommand, ClientSquirrel, (CModule module))
+{
+	RegisterConCommand("!report", ReportCommand, "Report a player in the current EastStar match.",
+		FCVAR_CLIENTDLL, CompleteReportPlayer);
+}
+
+ADD_SQFUNC("string", NSEastStarTtdmMatchId, "", "", ScriptContext::SERVER)
+{
+	const std::string id = EastStarRandomId();
+	g_pSquirrel[context]->pushstring(sqvm, id.c_str());
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("void", NSEastStarUploadTtdmMatch, "string payload", "", ScriptContext::SERVER)
+{
+	const std::string boot = EastStarBoot();
+	const std::string_view payload = g_pSquirrel[context]->getstring(sqvm, 1);
+	static std::atomic<bool> uploading = false;
+	if (!EastStarEnabled() || !IsHex(boot, 32) || payload.empty() || payload.size() > 2 * 1024 * 1024)
+		return SQRESULT_NULL;
+	if (uploading.exchange(true))
+	{
+		spdlog::warn("TTDM upload is already in progress.");
+		return SQRESULT_NULL;
+	}
+	try
+	{
+		std::thread([boot, json = std::string(payload)]
+		{
+			ScopeGuard done([] { uploading.store(false); });
+			const auto response = EastStarRequest("https://ttdm-review.pages.dev/api/eaststar/upload",
+				"POST", boot, {}, nullptr, 12000L, &json);
+			rapidjson::Document reply;
+			reply.Parse(response.body.c_str());
+			if (response.status == 200 && reply.IsObject() && reply.HasMember("match_id") && reply["match_id"].IsInt())
+			{
+				const int matchId = reply["match_id"].GetInt();
+				if (matchId > 0)
+					spdlog::info("TTDM match uploaded ({})", matchId);
+				else
+					spdlog::info("TTDM match did not pass the timeline or damage checks.");
+			}
+			else
+				spdlog::warn("TTDM match upload failed (HTTP {}).", response.status);
+		}).detach();
+	}
+	catch (const std::system_error&)
+	{
+		uploading.store(false);
+	}
+	return SQRESULT_NULL;
 }

@@ -2,6 +2,7 @@ import { resolve4 } from 'node:dns/promises';
 import { isPublicIPv4 } from './registry.mjs';
 import { ApiError, encoder, fail, hash, hex, json, noStore, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
 import { createWebsite, registeredServer, registeredServerKey, serverUploadsMatchData } from './website.mjs';
+import { authorizeTtdmUpload, submitPlayerReport } from './match-services.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -91,11 +92,11 @@ export function createMaster(registry, starterData) {
     return player;
   }
 
-  async function serverAuth(request, env, db) {
+  async function serverAuth(request, env, db, requireBoot = true) {
     const id = request.headers.get('X-EastStar-Server');
     const boot = request.headers.get('X-EastStar-Boot');
     const bearer = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-    if (!/^[a-f0-9]{32}$/.test(boot ?? '') || !bearer) {
+    if (!bearer || (requireBoot && !/^[a-f0-9]{32}$/.test(boot ?? ''))) {
       fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server is not authorized');
     }
     const entry = await registeredServer(db, catalog, id);
@@ -289,6 +290,9 @@ export function createMaster(registry, starterData) {
           // The stock client writes from its local lobby. It has no shared-write grant.
           return new Response(null, { status: 204, headers: noStore });
         }
+        if (path === '/server/ttdm_authorize' && request.method === 'POST') {
+          return await authorizeTtdmUpload(db, await serverAuth(request, env, db, false));
+        }
         const server = await serverAuth(request, env, db);
         if (path === '/server/add_server' && request.method === 'POST') return await register(request, db, server, params);
         if (path === '/server/remove_server' && request.method === 'DELETE') {
@@ -298,6 +302,7 @@ export function createMaster(registry, starterData) {
         const running = await query(db, 'SELECT 1 FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', server.id, server.boot).first();
         if (!running) fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server run has ended');
 
+        if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
         if (path === '/accounts/write_persistence' && request.method === 'POST') return await save(request, db, params, server);
         const ticket = params.get('token');
         if (!ticketPattern.test(ticket ?? '')) fail(400, 'BAD_REQUEST', 'Invalid join ticket');

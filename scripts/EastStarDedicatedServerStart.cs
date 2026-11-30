@@ -12,6 +12,11 @@ using System.Threading;
 
 public sealed class EastStarDedicatedTui
 {
+    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload" };
+    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局" };
+    private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload" };
+    private readonly bool[] config = { true, true, true, false };
+    private bool restartOnLowTps { get { return config[0]; } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
     private const string ChatPrefix = "\uff1a";
     private const int ScrollbackLimit = 2500;
@@ -53,8 +58,8 @@ public sealed class EastStarDedicatedTui
     private bool stopping;
     private bool restart;
     private bool restartPending;
-    private bool restartOnLowTps;
     private bool configOpen;
+    private int configSelection;
     private bool dirty = true;
     private bool restored;
     private bool supportsLogColor;
@@ -94,7 +99,6 @@ public sealed class EastStarDedicatedTui
         supportsLogColor = terminal.SupportsLogColor;
         var start = new ProcessStartInfo(launcher);
         start.WorkingDirectory = directory;
-        start.Arguments = "-dedicated -multiple -eaststar-tui -port " + port.ToString(CultureInfo.InvariantCulture);
         start.UseShellExecute = false;
         start.RedirectStandardInput = true;
         start.RedirectStandardOutput = true;
@@ -105,11 +109,23 @@ public sealed class EastStarDedicatedTui
         start.EnvironmentVariables["EASTSTAR_SERVER_KEY"] = key;
 
         configPath = Path.Combine(directory, "eaststar-dedicated-" + port + ".cfg");
-        restartOnLowTps = !File.Exists(configPath) || File.ReadAllText(configPath).Trim() == "low_tps_restart=1";
+        if (File.Exists(configPath))
+        {
+            foreach (string setting in File.ReadLines(configPath))
+            {
+                string[] parts = setting.Trim().Split('=');
+                int index = Array.IndexOf(ConfigKeys, parts[0]);
+                if (index >= 0 && parts.Length == 2 && (parts[1] == "0" || parts[1] == "1"))
+                    config[index] = parts[1] == "1";
+            }
+        }
         AddLine("Starting EastStar dedicated server on UDP " + port + ".");
         int code;
         do
         {
+            start.Arguments = "-dedicated -multiple -eaststar-tui -port " + port.ToString(CultureInfo.InvariantCulture);
+            for (int index = 1; index < ConfigCommands.Length; index++)
+                start.Arguments += " +" + ConfigCommands[index] + " " + (config[index] ? "1" : "0");
             active = stopping = restart = restartPending = restored = false;
             targetTps = 0;
             commands = new string[0];
@@ -247,12 +263,16 @@ public sealed class EastStarDedicatedTui
         dirty = true;
     }
 
-    private void ToggleRestart(StreamWriter stdin)
+    private void ToggleConfig(StreamWriter stdin)
     {
+        bool enabled = !config[configSelection];
+        var settings = new string[ConfigKeys.Length];
+        for (int index = 0; index < settings.Length; index++)
+            settings[index] = ConfigKeys[index] + "=" + ((index == configSelection ? enabled : config[index]) ? "1" : "0");
         string temporary = configPath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllText(temporary, restartOnLowTps ? "low_tps_restart=0\n" : "low_tps_restart=1\n");
+            File.WriteAllLines(temporary, settings);
             if (File.Exists(configPath))
                 File.Replace(temporary, configPath, null);
             else
@@ -262,14 +282,16 @@ public sealed class EastStarDedicatedTui
         {
             if (!(error is IOException) && !(error is UnauthorizedAccessException))
                 throw;
-            AddLine("保存重启配置失败。" + error.Message);
+            AddLine("保存专用服配置失败。" + error.Message);
             try { File.Delete(temporary); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return;
         }
 
-        restartOnLowTps = !restartOnLowTps;
+        config[configSelection] = enabled;
+        if (configSelection != 0)
+            Send(stdin, ConfigCommands[configSelection] + " " + (enabled ? "1" : "0"));
         if (!restartOnLowTps && restartPending && Send(stdin, Protocol + "restart_cancel"))
         {
             restartPending = false;
@@ -357,8 +379,12 @@ public sealed class EastStarDedicatedTui
         {
             if (key.Key == ConsoleKey.Escape)
                 configOpen = false;
+            else if (key.Key == ConsoleKey.UpArrow)
+                configSelection = (configSelection + ConfigKeys.Length - 1) % ConfigKeys.Length;
+            else if (key.Key == ConsoleKey.DownArrow)
+                configSelection = (configSelection + 1) % ConfigKeys.Length;
             else if (key.Key == ConsoleKey.Enter || key.Key == ConsoleKey.Spacebar)
-                ToggleRestart(stdin);
+                ToggleConfig(stdin);
             return;
         }
         if (key.Key == ConsoleKey.Tab)
@@ -463,9 +489,15 @@ public sealed class EastStarDedicatedTui
         if (configRows > 0)
         {
             string target = targetTps > 0 ? targetTps.ToString("0.###") : "--";
-            string setting = "› 低 TPS 自动重启  [" + (restartOnLowTps ? "开启" : "关闭") + "]";
             DrawRow(top + logHeight, Fit("配置    目标 TPS " + target + "（base_tickinterval_mp）", cells), cells);
-            DrawRow(top + logHeight + 1, Fit(setting, cells), cells);
+            int first = Math.Max(0, configSelection - configRows + 2);
+            for (int row = 0; row < configRows - 1; row++)
+            {
+                int option = first + row;
+                string setting = (option == configSelection ? "› " : "  ") + ConfigLabels[option] +
+                    "  [" + (config[option] ? "开启" : "关闭") + "]";
+                DrawRow(top + logHeight + 1 + row, Fit(setting, cells), cells);
+            }
         }
 
         int inputRow = top + height - (FooterRows(height) == 4 ? 3 : 2);
@@ -478,7 +510,7 @@ public sealed class EastStarDedicatedTui
             Console.ResetColor();
         }
 
-        string hint = stopping ? "正在关服…" : configOpen ? "Enter 切换 · Esc 返回" :
+        string hint = stopping ? "正在关服…" : configOpen ? "↑↓ 选择 · Enter 切换 · Esc 返回" :
             input.Length > 0 && !input.StartsWith(ChatPrefix, StringComparison.Ordinal) ? "按 Tab 补全命令" : "";
         hint = Fit(hint, Math.Max(0, cells - 4));
         int hintWidth = Width(hint);
@@ -533,7 +565,8 @@ public sealed class EastStarDedicatedTui
 
     private int ConfigRows(int height)
     {
-        return configOpen && height - FooterRows(height) >= 3 ? 2 : 0;
+        int available = height - FooterRows(height) - 1;
+        return configOpen && available >= 2 ? Math.Min(ConfigKeys.Length + 1, available) : 0;
     }
 
     private static void DrawRow(int row, string text, int cells)

@@ -223,6 +223,32 @@ ADD_SQFUNC("void", NSEastStarTuiMatchClock, "float elapsed, float duration", "",
 	return SQRESULT_NULL;
 }
 
+ADD_SQFUNC("int", NSEastStarMeasureTps, "", "", ScriptContext::SERVER)
+{
+	static double lastTime = 0;
+	static uint32_t lastTick = 0;
+	int tenths = -1;
+	if (IsDedicatedServer() && EastStarEnabled() && g_pGlobals && g_pServerState && *g_pServerState == server_state_t::ss_active)
+	{
+		const double now = Plat_FloatTime();
+		const uint32_t tick = g_pGlobals->m_nTickCount;
+		const double elapsed = now - lastTime;
+		if (lastTime > 0 && elapsed >= 0.1 && tick >= lastTick)
+		{
+			const double rate = (tick - lastTick) / elapsed;
+			if (rate <= 1000.0)
+				tenths = static_cast<int>(std::lround(rate * 10));
+		}
+		lastTime = now;
+		lastTick = tick;
+	}
+	else
+		lastTime = 0;
+
+	g_pSquirrel[context]->pushinteger(sqvm, tenths);
+	return SQRESULT_NOTNULL;
+}
+
 ADD_SQFUNC("bool", NSEastStarRestartArmed, "", "", ScriptContext::SERVER)
 {
 	g_pSquirrel[context]->pushbool(sqvm, tuiRestartArmed);

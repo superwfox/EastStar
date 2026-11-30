@@ -2,6 +2,7 @@ import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
+import { listPlayerReports } from './match-services.mjs';
 
 const siteApi = '/api/site/';
 
@@ -188,6 +189,7 @@ export function createWebsite(catalog) {
         return json({ applications: results.map(publicApplication) });
       }
       const [group, id, action, extra] = path.split('/');
+      if (path === 'review/reports' && method === 'GET') return await listPlayerReports(db, url.searchParams.get('before'));
       if (!isServerId(id) || extra) fail(404, 'missing');
       if (group === 'review' && !action && method === 'POST') {
         const response = await reviewApplication(env, catalog, user, id, await siteRequestBody(request));

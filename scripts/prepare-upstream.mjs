@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,43 @@ if (verify) {
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
   mkdirSync(vguiDir, { recursive: true });
   copyFileSync(join(root, 'native', 'eaststar_welcome.vtf'), join(vguiDir, 'eaststar_welcome.vtf'));
+  const customMod = join(target, 'mods', 'Northstar.Custom');
+  const customManifest = join(customMod, 'mod.json');
+  const custom = JSON.parse(readFileSync(customManifest, 'utf8'));
+  custom.ConVars.push(
+    { Name: 'ns_eaststar_share_tps', DefaultValue: '1' },
+    { Name: 'ns_eaststar_show_tps', DefaultValue: '1', Flags: 'ARCHIVE_PLAYERPROFILE' },
+    { Name: 'ns_eaststar_report', DefaultValue: '1' },
+    { Name: 'ns_eaststar_ttdm_upload', DefaultValue: '0' }
+  );
+  custom.Scripts.push({
+    Path: 'eaststar_scoreboard_tps.nut',
+    RunOn: '( CLIENT || SERVER ) && MP && !LOBBY',
+    ClientCallback: { After: 'EastStarTpsClient_Init' },
+    ServerCallback: { After: 'EastStarTpsServer_Init' }
+  }, {
+    Path: 'eaststar_player_report.nut',
+    RunOn: '( CLIENT || SERVER ) && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarReport_Init' }
+  }, {
+    Path: 'eaststar_ttdm_recorder.nut',
+    RunOn: 'SERVER && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarTtdm_Init' }
+  });
+  writeFileSync(customManifest, JSON.stringify(custom, null, '\t') + '\n');
+  for (const file of ['eaststar_scoreboard_tps.nut', 'eaststar_player_report.nut', 'eaststar_ttdm_recorder.nut']) {
+    copyFileSync(join(root, 'native', file), join(customMod, 'mod', 'scripts', 'vscripts', file));
+  }
+  const scoreboard = join(customMod, 'keyvalues', 'resource', 'ui');
+  mkdirSync(scoreboard, { recursive: true });
+  copyFileSync(join(root, 'native', 'eaststar_scoreboard_tps.res'), join(scoreboard, 'hudscoreboard.res'));
+  const simplified = 'EastStar.SimplifiedChinese';
+  cpSync(join(root, 'native', simplified), join(target, 'mods', simplified), { recursive: true });
+  const modsBuild = join(target, 'nix', 'mods.nix');
+  const modsSource = readFileSync(modsBuild, 'utf8');
+  const modInput = '      ../mods/Northstar.Client';
+  if (!modsSource.includes(modInput)) throw new Error('Northstar mod package inputs changed');
+  writeFileSync(modsBuild, modsSource.replace(modInput, `${modInput}\n      ../mods/${simplified}`));
   copyFileSync(join(root, 'native', 'eaststar_client.ico'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.ico'));
   copyFileSync(join(root, 'native', 'eaststar_client.cpp'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.cpp'));
   copyFileSync(join(root, 'native', 'EastStar Client.lnk'), join(target, 'nix', 'EastStarClient.lnk'));

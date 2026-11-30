@@ -40,6 +40,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 
 终端日志可以用鼠标滚轮翻阅，命令按 `Tab` 补全，聊天以全角 `：` 开头，`Ctrl+C` 正常关服。低 TPS 自动重启默认启用，可通过 `/config` 切换。最近 60 秒的平均 TPS 降至目标值的 90% 时，专用服会预约本局结算后重启。例如目标为 60 TPS 时，阈值为 54 TPS。
 
+专用服默认向玩家分发实时 TPS，玩家按 `Tab` 可在计分板的 Ping 右侧查看。服主可在终端输入 `/config`，选中「向玩家分发 TPS」后按 `Enter` 切换。玩家可通过 `ns_eaststar_show_tps 0` 关闭自己的显示。
+
+`/config` 默认开启对局举报。玩家在对局内打开控制台，输入 `!report <玩家名> <原因>`，按 `Tab` 可补全玩家名。请用一句话描述原因，官网维护者可查看举报。
+
+上线服可在 `/config` 启用 TTDM 对局上传，默认关闭。专用服使用自己的开服凭据，每服 10 分钟最多上传 3 次。配置会在下一局录制时生效，关掉后会停止本局录制。
+
 更多 Windows 和 Mac 开服步骤见 [EastStar 开服文档](https://github.com/superwfox/EastStar-Document/tree/main/server)。
 
 ## 官网页面与开服申请

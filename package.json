@@ -5,7 +5,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check src/master.mjs && node --check src/registry.mjs && node --check scripts/build.mjs && node --check scripts/check-registry-pr.mjs && node --check scripts/prepare-upstream.mjs",
+    "check": "node --check src/master.mjs && node --check src/match-services.mjs && node --check src/registry.mjs && node --check scripts/build.mjs && node --check scripts/check-registry-pr.mjs && node --check scripts/prepare-upstream.mjs",
     "test": "node --test tests/*.test.mjs"
   }
 }
