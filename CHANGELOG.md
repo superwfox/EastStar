@@ -5,6 +5,9 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Changed
+- Cloudflare 发布目标改为 Workers。服务端模块与官网公开静态文件分别构建，API 按原有路径进入 Worker，发布前检查 D1 绑定、Worker Secrets 和 Wrangler 打包结果。
+- 官网首页更新轮播擦写、切页动画、安装指引和社区入口；撤回开服申请后永久删除申请记录。
+- 官网新增举报和封禁列表。管理员可处理单条举报、搜索玩家、封禁和解封；封禁拦截后续加入认证服的请求。
 - EastStar 主服为没有存档的新玩家提供 5000 购买点数，适用于客户端本地大厅和专用服。
 - **主界面标题区与 Mod 选单定制调整（[`native/northstar-menu-v1.31.16.patch`](native/northstar-menu-v1.31.16.patch)）**
   - [`main.menu`](native/northstar-menu-v1.31.16.patch)、[`menu_main.nut`](native/northstar-menu-v1.31.16.patch) 与 [`menu_ns_setversionlabel.nut`](native/northstar-menu-v1.31.16.patch)：移除主菜单 `+ NORTHSTAR` 副标题（`TrialLabel`）和蓝紫色两行版本号（`NSVersion`），将 `480x120` 的 `EastStarLogo` 对齐到原商标数字「2」正下方。

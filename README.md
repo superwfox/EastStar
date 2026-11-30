@@ -50,26 +50,41 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 
 ## 官网页面与开服申请
 
-官网源码位于相邻的 `EastStar-Web` 工作区。运行 `npm run build` 时会将官网与主服 Worker 一起写入 `dist/`。源码在其他位置时，将 `EASTSTAR_WEB_DIR` 指向对应检出目录。应用 D1 迁移 `0002_website.sql` 后，官网读取同一数据库里的申请、审核记录和运行登记。
+官网源码位于相邻的 `EastStar-Web` 工作区。源码在其他位置时，将 `EASTSTAR_WEB_DIR` 指向对应检出目录。运行 `npm run build` 会重建 `dist/cloudflare/`，其中 `worker/` 存放主服入口和服务端模块，`assets/` 存放可公开访问的官网资源。生成的 `.wrangler/worker.jsonc` 指向这两个目录。
 
-生产发布从 `EastStar` 和 `EastStar-Web` 的 `main` 读取源码。任一仓库推送 `main` 都会触发主仓的 Pages 工作流。工作流验证合并构建后，对现有 D1 应用迁移，再用 Wrangler 上传 `dist/`。Pages 项目的域名、运行变量和 `DB` 绑定在 Cloudflare 后台配置。
+Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 和 `/api/site/*` 优先进入 Worker。Worker 通过 `DB` 使用原有 D1，读取申请、审核记录和运行登记。Workers Logs 收集应用日志，调用日志和自动追踪保持关闭，避免记录包含游戏令牌和 OAuth 回调参数的完整 URL。
 
 品牌长名、简称、链接和轮播内容集中在 `EastStar-Web/site.config.js`。将截图或视频放到 `EastStar-Web/assets/`，为对应轮播项填写 `media`。图片使用 `type: 'image'` 与 `src`，视频使用 `type: 'video'` 与 `src`，可增加 `poster`。
 
-在 Pages 运行环境配置以下值，再用同一 HTTPS 域名注册 GitHub OAuth App。回调末尾为 `/api/site/auth/callback`。
+在 Worker 运行环境配置以下值，再用同一 HTTPS 域名注册 GitHub OAuth App。回调末尾为 `/api/site/auth/callback`。
 
 - `EASTSTAR_SITE_ORIGIN` 为官网 HTTPS origin，例如 `https://example.com`。
 - `GITHUB_OAUTH_CLIENT_ID` 和 `GITHUB_OAUTH_CLIENT_SECRET` 为 GitHub OAuth App 的客户端 ID 和密钥。将密钥配置为运行时 Secret。
 - `EASTSTAR_REVIEWER_GITHUB_IDS` 为逗号分隔的维护者 GitHub 数字 ID。
 - `EASTSTAR_SITE_SERVER_KEY` 为单独生成的 32 字节随机值，以 64 位十六进制字符串配置为运行时 Secret。官网开服码依赖此值，变更时已发放的官网开服码需要重新领取。
+- 从 Pages 转移时沿用现有开服码密钥，并核对旧环境中配置的 `PUBLIC_HOST` 和 `SERVER_KEYS`。将 `SERVER_KEYS` 作为 Secret 配置。
 
 玩家从「我要开服」登录、提交申请并管理自己的服务器。审核通过后，服主可查看 `ID:端口:Key` 开服码。正式服可写入共享对局数据，娱乐服只确认离服结算顺序。官网生产构建从空的旧清单开始，测试服通过官网申请并领取新开服码。
 
 ### 私有登记仓通知
 
-在 `eaststar-pilot` 的 Production 运行环境添加 Secret `EASTSTAR_REGISTRY_ISSUES_TOKEN`。使用仅授权私有仓库 `superwfox/EastStar-Registry` 的 GitHub fine-grained personal access token，仓库权限为 **Issues → Read and write**。新申请会在私有仓创建并分派一条 Issue，内容只有随机申请编号和官网审核入口。审核通过、驳回或撤回时关闭 Issue。申请者登录官网查看自己的进度。
+在生产 Worker 添加 Secret `EASTSTAR_REGISTRY_ISSUES_TOKEN`。使用仅授权私有仓库 `superwfox/EastStar-Registry` 的 GitHub fine-grained personal access token，仓库权限为 **Issues → Read and write**。新申请会在私有仓创建并分派一条 Issue，内容只有随机申请编号和官网审核入口。审核通过、驳回或撤回时关闭 Issue。申请者登录官网查看自己的进度。
 
 迁移 `0003_registry_issues.sql` 启用通知队列，只登记迁移后新增的申请。GitHub 请求失败时会保留待处理任务，维护者再次打开官网审核列表时可重试。若 Token 属于 `superwfox`，在 GitHub 通知设置启用 **Include your own updates**，并在登记仓 **Watch** 设置订阅 Issues。
+
+### Worker 本地运行与发布
+
+在 `EastStar` 根目录构建后运行以下命令。`--local` 将迁移应用到 Wrangler 本地的 D1。省略 `EASTSTAR_WORKER_NAME` 和 `EASTSTAR_D1_ID` 时，构建会生成供本地使用的配置。
+
+```sh
+npm run build
+npx --yes wrangler@4 d1 migrations apply DB --local --config .wrangler/worker.jsonc
+npx --yes wrangler@4 dev --config .wrangler/worker.jsonc
+```
+
+生产发布读取 `EastStar` 和 `EastStar-Web` 的 `main`。在 GitHub `production` 环境配置 `EASTSTAR_WORKER_NAME`、现有 D1 的 `EASTSTAR_D1_ID`、`CLOUDFLARE_ACCOUNT_ID`，以及具备 Workers 和 D1 权限的 `CLOUDFLARE_API_TOKEN` Secret。工作流先执行语法检查、服务端测试、上游产物校验和 Wrangler dry-run，再核对 Worker 的必需 Secrets、应用 D1 迁移并发布。
+
+生产域名 `eaststar.top` 通过 Cloudflare 的 `eaststar.top/*` 路由交给 `eaststar-pilot` Worker。路由在 Cloudflare 管理，Wrangler 构建配置保留该路由。原 Pages 项目及域名关联保留，移除这条 Worker 路由即可让生产域名回到 Pages。切换后检查官网、游戏 API，以及 GitHub OAuth 是否使用 `https://eaststar.top/api/site/auth/callback`。[Cloudflare Worker 路由](https://developers.cloudflare.com/workers/configuration/routing/routes/)
 
 ## 上游与许可证
 

@@ -2,7 +2,7 @@ import { resolve4 } from 'node:dns/promises';
 import { isPublicIPv4 } from './registry.mjs';
 import { ApiError, encoder, fail, hash, hex, json, noStore, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
 import { createWebsite, registeredServer, registeredServerKey, serverUploadsMatchData } from './website.mjs';
-import { authorizeTtdmUpload, submitPlayerReport } from './match-services.mjs';
+import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -12,6 +12,12 @@ function uidOf(value) {
     fail(400, 'BAD_REQUEST', 'Invalid EA account ID');
   }
   return value;
+}
+
+async function requireUnbannedPlayer(db, uid) {
+  if (await query(db, 'SELECT 1 FROM player_bans WHERE uid = ?', uid).first()) {
+    fail(403, 'CONNECTION_REJECTED', banReason);
+  }
 }
 
 function field(value, maximum) {
@@ -145,6 +151,7 @@ export function createMaster(registry, starterData) {
   async function beginJoin(db, env, params) {
     const uid = uidOf(params.get('id'));
     const player = await clientAuth(db, uid, params.get('playerToken'));
+    await requireUnbannedPlayer(db, uid);
     const id = params.get('server');
     const entry = await registeredServer(db, catalog, id);
     const server = entry && await query(db, 'SELECT * FROM server_runs WHERE server_id = ? AND stopped_at IS NULL', id).first();
@@ -161,16 +168,21 @@ export function createMaster(registry, starterData) {
     const expires = time + 30;
     const [, result] = await db.batch([
       query(db, `UPDATE joins SET state = 'closed', expires = ? WHERE uid = ? AND state IN ('pending', 'preparing', 'ready', 'active')
+        AND NOT EXISTS (SELECT 1 FROM player_bans WHERE uid = joins.uid)
         AND (state = 'pending' OR (state <> 'active' AND expires <= ?) OR server_id = ? OR NOT EXISTS
         (SELECT 1 FROM server_runs WHERE server_id = joins.server_id AND boot_id = joins.boot_id AND stopped_at IS NULL))`,
       time + 600, uid, time, previousRetired ? previous.server_id : ''),
       query(db, `INSERT OR IGNORE INTO joins (ticket, uid, server_id, boot_id, state, expires)
-        SELECT ?, ?, server_id, boot_id, 'pending', ? FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL`,
-      ticket, uid, expires, id, server.boot_id),
+        SELECT ?, ?, server_id, boot_id, 'pending', ? FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM player_bans WHERE uid = ?)`,
+      ticket, uid, expires, id, server.boot_id, uid),
       query(db, `DELETE FROM joins WHERE ticket IN
         (SELECT ticket FROM joins WHERE expires BETWEEN 1 AND ? AND state IN ('pending', 'preparing', 'ready', 'closed', 'rejected') LIMIT 32)`, time - 600)
     ]);
-    if (!result.meta.changes) fail(409, 'SAVE_PENDING', 'The previous server has not confirmed your final save. Try again after leaving it.');
+    if (!result.meta.changes) {
+      await requireUnbannedPlayer(db, uid);
+      fail(409, 'SAVE_PENDING', 'The previous server has not confirmed your final save. Try again after leaving it.');
+    }
     const payload = `{"type":"connect","token":${JSON.stringify(ticket)},"uid":${uid},"username":${JSON.stringify(player.username)},"time":${time},"expires":${expires}}`;
     const signatureKey = hex(await sign(secret, `boot:${server.boot_id}`)).slice(0, 32);
     return json({ success: true, ip: server.address, port: server.port, authToken: ticket, expires,

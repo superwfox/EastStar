@@ -1,4 +1,4 @@
-name: Publish EastStar Pages (Direct Upload)
+name: Publish EastStar Worker
 on:
   push:
     branches: [main]
@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: eaststar-pages-production
+  group: eaststar-production
   cancel-in-progress: false
 jobs:
   deploy:
@@ -21,7 +21,7 @@ jobs:
     env:
       EASTSTAR_WEB_DIR: website-source
       EASTSTAR_REGISTRY_SOURCE: d1
-      EASTSTAR_PAGES_PROJECT: ${{ vars.EASTSTAR_PAGES_PROJECT }}
+      EASTSTAR_WORKER_NAME: ${{ vars.EASTSTAR_WORKER_NAME }}
       EASTSTAR_D1_ID: ${{ vars.EASTSTAR_D1_ID }}
     steps:
       - uses: actions/checkout@v6
@@ -43,7 +43,7 @@ jobs:
           REQUESTED_WEB_SHA: ${{ inputs.web_sha }}
         shell: bash
         run: |
-          test -n "$EASTSTAR_PAGES_PROJECT"
+          test -n "$EASTSTAR_WORKER_NAME"
           test -n "$EASTSTAR_D1_ID"
           if [[ -n "$REQUESTED_WEB_SHA" && ! "$REQUESTED_WEB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'Invalid EastStar-Web commit SHA' >&2
@@ -56,14 +56,18 @@ jobs:
           node --check src/web-auth.mjs
           node --check src/website.mjs
           node --check src/registry-notifications.mjs
+          node --check src/match-services.mjs
           npm test
           node --check "$EASTSTAR_WEB_DIR/site.js"
           node --check "$EASTSTAR_WEB_DIR/servers.js"
           node --check "$EASTSTAR_WEB_DIR/site.config.js"
           node scripts/prepare-upstream.mjs --verify
           npm run build
-          node --check dist/_worker.js
-          test -f dist/index.html
+          node --check dist/cloudflare/worker/index.mjs
+          test -f dist/cloudflare/assets/index.html
+          test ! -e dist/cloudflare/assets/_worker.js
+          test ! -e dist/cloudflare/assets/_routes.json
+          npx --yes wrangler@4 deploy --dry-run --config .wrangler/worker.jsonc
       - name: Migrate D1 and deploy verified build
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -72,5 +76,12 @@ jobs:
         run: |
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           test -n "$CLOUDFLARE_API_TOKEN"
-          npx --yes wrangler@4 d1 migrations apply eaststar --remote --config .wrangler/wrangler.jsonc
-          npx --yes wrangler@4 pages deploy dist --project-name "$EASTSTAR_PAGES_PROJECT" --branch main
+          worker_secrets="$(npx --yes wrangler@4 secret list --format json --config .wrangler/worker.jsonc)"
+          for secret in GITHUB_OAUTH_CLIENT_SECRET EASTSTAR_SITE_SERVER_KEY; do
+            if ! jq --exit-status --arg name "$secret" 'any(.[]; .name == $name && .type == "secret_text")' <<< "$worker_secrets" > /dev/null; then
+              echo "Missing required Worker secret: $secret" >&2
+              exit 1
+            fi
+          done
+          npx --yes wrangler@4 d1 migrations apply DB --remote --config .wrangler/worker.jsonc
+          npx --yes wrangler@4 deploy --config .wrangler/worker.jsonc

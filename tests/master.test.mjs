@@ -1,15 +1,18 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMaster } from '../src/master.mjs';
 import { validateRegistry } from '../src/registry.mjs';
 import { hash, now } from '../src/runtime.mjs';
 
-function isolatedDatabase() {
+function isolatedDatabase({ before } = {}) {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
-  sqlite.exec(readFileSync(new URL('../migrations/0002_website.sql', import.meta.url), 'utf8'));
+  const migrations = new URL('../migrations/', import.meta.url);
+  for (const file of readdirSync(migrations).filter(file => file.endsWith('.sql')).sort()) {
+    if (before && file >= before) break;
+    sqlite.exec(readFileSync(new URL(file, migrations), 'utf8'));
+  }
   class Statement {
     constructor(sql, params = []) { this.sql = sql; this.params = params; }
     bind(...params) { return new Statement(this.sql, params.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value)); }
@@ -20,7 +23,7 @@ function isolatedDatabase() {
   return { sqlite, prepare: sql => new Statement(sql), async batch(statements) {
     sqlite.exec('BEGIN');
     try {
-      const result = statements.map(statement => /^\s*SELECT\b/i.test(statement.sql) ? statement.all() : statement.run());
+      const result = statements.map(statement => /^\s*(SELECT|WITH)\b/i.test(statement.sql) ? statement.all() : statement.run());
       sqlite.exec('COMMIT');
       return result;
     } catch (error) {
@@ -203,8 +206,8 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
   assert.equal(cookie(profileFailed, '__Host-eaststar_web'), undefined);
 });
 
-test('new server applications notify the private registry and close the issue after review', async t => {
-  const db = isolatedDatabase();
+test('registry issues close after review or permanent application withdrawal', async t => {
+  const db = isolatedDatabase({ before: '0003' });
   t.after(() => db.sqlite.close());
   const origin = 'https://eaststar.example';
   const env = {
@@ -234,7 +237,11 @@ test('new server applications notify the private registry and close the issue af
   };
   assert.equal((await request('applications', applicant, 'POST', { ...details, port: 37014 }, null)).status, 201);
   db.sqlite.exec(readFileSync(new URL('../migrations/0003_registry_issues.sql', import.meta.url), 'utf8'));
+  assert.equal((await request('applications', applicant, 'POST', { ...details, port: 37013 }, null)).status, 201);
+  db.sqlite.exec("UPDATE server_applications SET status = 'withdrawn' WHERE port = 37013");
+  db.sqlite.exec(readFileSync(new URL('../migrations/0004_delete_withdrawn_applications.sql', import.meta.url), 'utf8'));
   assert.equal(db.sqlite.prepare('SELECT count(*) AS count FROM registry_issue_notifications').get().count, 0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS count FROM server_applications WHERE port = 37013').get().count, 0);
 
   const requests = [];
   const issues = [];
@@ -243,8 +250,10 @@ test('new server applications notify the private registry and close the issue af
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push({ url, method: options.method, redirect: options.redirect, authorization: options.headers.Authorization, body: options.body });
     if (options.method === 'POST') {
-      issues.push({ number: 24, ...JSON.parse(options.body) });
-      throw new Error('GitHub accepted the issue but its response was lost');
+      const issue = { number: 24 + issues.length, ...JSON.parse(options.body) };
+      issues.push(issue);
+      if (issue.number === 24) throw new Error('GitHub accepted the issue but its response was lost');
+      return Response.json(issue, { status: 201 });
     }
     if (options.method === 'GET') return Response.json(issues);
     return Response.json({ ...issues[0], state: 'closed' });
@@ -281,4 +290,16 @@ test('new server applications notify the private registry and close the issue af
   assert.equal((await request('review', reviewer)).status, 200);
   await flush();
   assert.equal(requests.length, 3);
+
+  const withdrawable = await request('applications', applicant, 'POST', { ...details, port: 37012 });
+  assert.equal(withdrawable.status, 201);
+  const { application: pending } = await withdrawable.json();
+  await flush();
+  assert.equal((await request(`applications/${pending.id}/withdraw`, other, 'POST', { revision: 1 })).status, 409);
+  assert.equal((await request(`applications/${pending.id}/withdraw`, applicant, 'POST', { revision: 1 })).status, 200);
+  await flush();
+  assert.equal(db.sqlite.prepare('SELECT id FROM server_applications WHERE id = ?').get(pending.id), undefined);
+  assert.equal(db.sqlite.prepare('SELECT application_id FROM registry_issue_notifications WHERE application_id = ?').get(pending.id), undefined);
+  assert.equal(requests.at(-1).url, `${issuesApi}/25`);
+  assert.equal(requests.at(-1).body, '{"state":"closed"}');
 });

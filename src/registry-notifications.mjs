@@ -40,11 +40,11 @@ async function deliverRegistryIssue(env, id) {
     lease_token = ?, lease_until = ?, attempts = attempts + 1
     WHERE application_id = (
       SELECT notice.application_id FROM registry_issue_notifications AS notice
-      JOIN server_applications AS app ON app.id = notice.application_id
-      WHERE notice.delivered_status IS NOT app.status AND notice.retry_at <= ? AND notice.lease_until <= ?
+      LEFT JOIN server_applications AS app ON app.id = notice.application_id
+      WHERE notice.delivered_status IS NOT COALESCE(app.status, 'withdrawn') AND notice.retry_at <= ? AND notice.lease_until <= ?
       AND (? IS NULL OR notice.application_id = ?)
-      ORDER BY notice.retry_at, app.created_at, app.id LIMIT 1
-    ) RETURNING application_id, issue_number, attempts`, lease, timestamp + 45, timestamp, timestamp, id, id).first();
+      ORDER BY notice.retry_at, notice.created_at, notice.application_id LIMIT 1
+    ) RETURNING application_id, issue_number, attempts, created_at`, lease, timestamp + 45, timestamp, timestamp, id, id).first();
   if (!job) return;
 
   const applicationId = job.application_id;
@@ -58,32 +58,36 @@ async function deliverRegistryIssue(env, id) {
       const title = `新开服申请 ${applicationId}`;
       const reviewUrl = new URL('/#host', env.EASTSTAR_SITE_ORIGIN);
       const body = `申请编号：${applicationId}\n\n[在官网登录并查看审核队列](${reviewUrl.href})`;
-      let existing;
-      if (job.attempts > 1) {
-        const { created_at: createdAt } = await query(env.DB, 'SELECT created_at FROM server_applications WHERE id = ?', applicationId).first();
-        existing = await findRegistryIssue(request, createdAt, title, body);
+      const existing = job.attempts > 1 ? await findRegistryIssue(request, job.created_at, title, body) : null;
+      const application = existing ? null : await query(env.DB, 'SELECT status FROM server_applications WHERE id = ?', applicationId).first();
+      const issue = existing ?? (application && application.status !== 'withdrawn'
+        ? await request('', 'POST', { title, body, assignees: ['superwfox'] })
+        : null);
+      if (issue) {
+        issueNumber = issue.number;
+        if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) throw new Error('Invalid GitHub issue number');
+        await query(env.DB, `UPDATE registry_issue_notifications SET issue_number = ?
+          WHERE application_id = ? AND lease_token = ?`, issueNumber, applicationId, lease).run();
       }
-      const issue = existing ?? await request('', 'POST', { title, body, assignees: ['superwfox'] });
-      issueNumber = issue.number;
-      if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) throw new Error('Invalid GitHub issue number');
-      await query(env.DB, `UPDATE registry_issue_notifications SET issue_number = ?
-        WHERE application_id = ? AND lease_token = ?`, issueNumber, applicationId, lease).run();
     }
     const current = await query(env.DB, 'SELECT status FROM server_applications WHERE id = ?', applicationId).first();
-    if (current.status !== 'pending') {
-      await request(`/${issueNumber}`, 'PATCH', { state: 'closed' });
-    }
-    status = current.status;
+    status = current?.status ?? 'withdrawn';
+    if (issueNumber && status !== 'pending') await request(`/${issueNumber}`, 'PATCH', { state: 'closed' });
   } catch {
+    status = null;
     retryAt = now() + 30 * 2 ** Math.min(job.attempts - 1, 4);
     console.error('Registry issue delivery failed');
+  }
+  if (status === 'withdrawn') {
+    await query(env.DB, 'DELETE FROM registry_issue_notifications WHERE application_id = ? AND lease_token = ?', applicationId, lease).run();
+    return;
   }
   const finished = await query(env.DB, `UPDATE registry_issue_notifications SET
     delivered_status = COALESCE(?, delivered_status), retry_at = ?, lease_token = NULL, lease_until = 0
     WHERE application_id = ? AND lease_token = ?
-    RETURNING delivered_status IS NOT (
+    RETURNING delivered_status IS NOT COALESCE((
       SELECT status FROM server_applications WHERE id = ?
-    ) AS needs_sync`, status ?? null, retryAt, applicationId, lease, applicationId).first();
+    ), 'withdrawn') AS needs_sync`, status ?? null, retryAt, applicationId, lease, applicationId).first();
   // Review can finish while the creation task holds the lease.
   if (status === 'pending' && finished?.needs_sync) await deliverRegistryIssue(env, applicationId);
 }

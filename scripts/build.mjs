@@ -1,4 +1,4 @@
-import { access, cp, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { access, cp, readFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateRegistry } from '../src/registry.mjs';
@@ -6,7 +6,10 @@ import { validateRegistry } from '../src/registry.mjs';
 const root = new URL('../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const registryPath = 'registry/servers.json';
-const output = new URL('dist/', root);
+const output = new URL('dist/cloudflare/', root);
+const workerOutput = new URL('worker/', output);
+const assetsOutput = new URL('assets/', output);
+const wranglerOutput = new URL('.wrangler/', root);
 
 async function readRegistry() {
   if (process.env.EASTSTAR_REGISTRY_SOURCE === 'd1') return [];
@@ -33,11 +36,21 @@ async function readRegistry() {
   return response.json();
 }
 
+const config = JSON.parse(await read('wrangler.template.jsonc'));
+const workerName = process.env.EASTSTAR_WORKER_NAME;
+const databaseId = process.env.EASTSTAR_D1_ID;
+if (workerName || databaseId) {
+  if (!/^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/.test(workerName ?? '') ||
+      !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(databaseId ?? '') ||
+      databaseId === config.d1_databases[0].database_id) {
+    throw new Error('Set a valid EASTSTAR_WORKER_NAME and a real EASTSTAR_D1_ID together');
+  }
+  config.name = workerName;
+  config.d1_databases[0].database_id = databaseId;
+}
+
 const catalog = validateRegistry(await readRegistry());
-const modules = ['registry', 'runtime', 'web-auth', 'registry-notifications', 'website', 'master'];
-const worker = (await Promise.all(modules.map(name => read(`src/${name}.mjs`))))
-  .map(source => source.replace(/^import .+ from '\.\/[^']+';\r?\n/gm, '').replace(/^export /gm, ''))
-  .join('\n');
+const modules = ['registry', 'runtime', 'web-auth', 'registry-notifications', 'match-services', 'website', 'master'];
 const starterPdata = Buffer.from((await read('src/upstream/default-pdata.base64')).trim(), 'base64');
 if (starterPdata.length !== 56306 || starterPdata.readUInt32LE(0) !== 231) throw new Error('Unexpected upstream starter pdata');
 // Version 231 stores credits as the fifth 32-bit field in the persistence schema.
@@ -51,34 +64,26 @@ const hasWebsite = await access(new URL('index.html', websiteSource)).then(() =>
   return false;
 });
 
-await mkdir(output, { recursive: true });
-await writeFile(new URL('_worker.js', output), `${worker}\nexport default { fetch: createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)}) };\n`);
-await writeFile(new URL('index.txt', output), await read('public-info.txt'));
-await writeFile(new URL('_redirects', output), hasWebsite ? '# The website serves the root route.\n' : '/ /index.txt 302\n');
-await writeFile(new URL('_routes.json', output), JSON.stringify({
-  version: 1, include: ['/client/*', '/server/*', '/accounts/*', '/api/site/*'], exclude: []
-}));
+await rm(output, { recursive: true, force: true });
+await Promise.all([mkdir(workerOutput, { recursive: true }), mkdir(assetsOutput, { recursive: true })]);
+await Promise.all(modules.map(name => cp(new URL(`src/${name}.mjs`, root), new URL(`${name}.mjs`, workerOutput))));
+await writeFile(new URL('index.mjs', workerOutput), `import { createMaster } from './master.mjs';\n\nexport default { fetch: createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)}) };\n`);
+await writeFile(new URL('index.txt', assetsOutput), await read('public-info.txt'));
 
 if (hasWebsite) {
   const files = ['index.html', 'site.css', 'site.js', 'site.config.js', 'servers.js', 'refer/eaststar-ui.css'];
-  await mkdir(new URL('refer/', output), { recursive: true });
-  await Promise.all(files.map(file => cp(new URL(file, websiteSource), new URL(file, output))));
-  await cp(new URL('assets/', websiteSource), new URL('assets/', output), { recursive: true });
-  await writeFile(new URL('_headers', output), `/*
+  await mkdir(new URL('refer/', assetsOutput), { recursive: true });
+  await Promise.all(files.map(file => cp(new URL(file, websiteSource), new URL(file, assetsOutput))));
+  await cp(new URL('assets/', websiteSource), new URL('assets/', assetsOutput), { recursive: true });
+  await writeFile(new URL('_headers', assetsOutput), `/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: DENY
   Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
 `);
+} else {
+  await writeFile(new URL('_redirects', assetsOutput), '/ /index.txt 302\n');
 }
 
-if (process.env.EASTSTAR_D1_ID || process.env.EASTSTAR_PAGES_PROJECT) {
-  const id = process.env.EASTSTAR_D1_ID ?? '';
-  const name = process.env.EASTSTAR_PAGES_PROJECT ?? '';
-  if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id) || !/^[a-z\d][a-z\d-]*$/.test(name) ||
-      id === '00000000-0000-0000-0000-000000000000') throw new Error('Set a real Pages project and D1 database ID');
-  const config = await read('wrangler.template.jsonc');
-  await mkdir(new URL('.wrangler/', root), { recursive: true });
-  await writeFile(new URL('.wrangler/wrangler.jsonc', root), config.replace('"name": "eaststar"', `"name": "${name}"`)
-    .replace('00000000-0000-0000-0000-000000000000', id).replace('./dist', '../dist').replace('./migrations', '../migrations'));
-}
+await mkdir(wranglerOutput, { recursive: true });
+await writeFile(new URL('worker.jsonc', wranglerOutput), `${JSON.stringify(config, null, 2)}\n`);

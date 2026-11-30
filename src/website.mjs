@@ -2,7 +2,9 @@ import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
-import { listPlayerReports } from './match-services.mjs';
+import {
+  deletePlayerReport, findModerationPlayers, listPlayerReports, readReportSnapshot, refreshReportSnapshot, setPlayerBan
+} from './match-services.mjs';
 
 const siteApi = '/api/site/';
 
@@ -132,8 +134,8 @@ async function updateApplication(db, catalog, user, id, body) {
 }
 
 async function withdrawApplication(db, user, id, body) {
-  const result = await query(db, `UPDATE server_applications SET status = 'withdrawn', revision = revision + 1, updated_at = ?
-    WHERE id = ? AND github_id = ? AND status = 'pending' AND revision = ?`, now(), id, user.githubId, revisionOf(body)).run();
+  const result = await query(db, `DELETE FROM server_applications
+    WHERE id = ? AND github_id = ? AND status = 'pending' AND revision = ?`, id, user.githubId, revisionOf(body)).run();
   if (!result.meta.changes) fail(409, 'conflict');
   return json({ success: true });
 }
@@ -170,12 +172,14 @@ export function createWebsite(catalog) {
       if (path === 'auth/github' && method === 'GET') return await startWebLogin(env, url);
       if (path === 'auth/callback' && method === 'GET') return await completeWebLogin(request, env, url);
       if (path === 'servers' && method === 'GET') return json({ servers: await listCertified(db, catalog) });
+      if (path === 'reports' && method === 'GET') return await readReportSnapshot(request, db, url.searchParams);
       if (path === 'logout' && method === 'POST') return await endWebSession(request, env);
 
       const review = path === 'review' || path.startsWith('review/');
       const user = await requireWebSession(request, env, review);
       if (path === 'applications' && method === 'GET') {
-        const { results } = await query(db, 'SELECT * FROM server_applications WHERE github_id = ? ORDER BY created_at DESC', user.githubId).all();
+        const { results } = await query(db, `SELECT * FROM server_applications
+          WHERE github_id = ? AND status <> 'withdrawn' ORDER BY created_at DESC`, user.githubId).all();
         return json({ applications: results.map(publicApplication) });
       }
       if (path === 'applications' && method === 'POST') {
@@ -188,8 +192,21 @@ export function createWebsite(catalog) {
         scheduleRegistryIssue(env, ctx);
         return json({ applications: results.map(publicApplication) });
       }
-      const [group, id, action, extra] = path.split('/');
       if (path === 'review/reports' && method === 'GET') return await listPlayerReports(db, url.searchParams.get('before'));
+      if (path === 'review/report-snapshot') {
+        if (method === 'GET') return await readReportSnapshot(request, db, url.searchParams, true);
+        if (method === 'POST') return await refreshReportSnapshot(db);
+      }
+      if (path === 'review/player-search' && method === 'GET') {
+        return await findModerationPlayers(db, url.searchParams.get('q'));
+      }
+      if (path === 'review/player-ban' && method === 'POST') {
+        const { uid, banned } = await siteRequestBody(request);
+        return await setPlayerBan(db, uid, banned);
+      }
+      const reportId = path.match(/^review\/reports\/([1-9][0-9]*)$/)?.[1];
+      if (reportId && method === 'DELETE') return await deletePlayerReport(db, Number(reportId));
+      const [group, id, action, extra] = path.split('/');
       if (!isServerId(id) || extra) fail(404, 'missing');
       if (group === 'review' && !action && method === 'POST') {
         const response = await reviewApplication(env, catalog, user, id, await siteRequestBody(request));
