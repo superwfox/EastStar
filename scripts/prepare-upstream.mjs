@@ -23,7 +23,8 @@ const gitOptions = process.platform === 'win32' ? ['-c', 'http.sslBackend=openss
 const git = (cwd, ...params) => execFileSync('git', [...gitOptions, ...params], { cwd, encoding: 'utf8' });
 git(root, 'clone', '--depth', '1', '--branch', tag, '--single-branch', 'https://github.com/R2Northstar/Northstar.git', target);
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
-for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch', 'northstar-install-v1.31.16.patch']) {
+for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
+  'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {

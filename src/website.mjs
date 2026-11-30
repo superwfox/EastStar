@@ -2,6 +2,7 @@ import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
+import { publicServerProbe } from './server-probes.mjs';
 import {
   deletePlayerReport, findModerationPlayers, listPlayerReports, readReportSnapshot, refreshReportSnapshot, setPlayerBan
 } from './match-services.mjs';
@@ -77,9 +78,21 @@ function revisionOf(body) {
 }
 
 async function listCertified(db, catalog) {
+  const timestamp = now();
   const [applications, runs] = await db.batch([
     db.prepare("SELECT id, host, port, name, description, qq, type FROM server_applications WHERE status = 'approved'"),
-    db.prepare('SELECT server_id, name, description, map, started_at, stopped_at FROM server_runs')
+    query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at,
+      probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at) AS probe_at,
+      probe.confirmed_at AS probe_confirmed,
+      (SELECT received.confirmed_at FROM server_status_probes AS received
+        WHERE received.server_id = run.server_id AND received.boot_id = run.boot_id AND received.confirmed_at IS NOT NULL
+        ORDER BY received.scheduled_at DESC LIMIT 1) AS last_reachable_at
+      FROM server_runs AS run LEFT JOIN server_status_probes AS probe ON probe.challenge = (
+        SELECT candidate.challenge FROM server_status_probes AS candidate
+        WHERE candidate.server_id = run.server_id AND candidate.boot_id = run.boot_id
+        AND (candidate.confirmed_at IS NOT NULL OR (candidate.dispatched_at IS NOT NULL AND candidate.expires_at <= ?))
+        ORDER BY candidate.scheduled_at DESC LIMIT 1
+      ) AND run.stopped_at IS NULL`, timestamp)
   ]);
   const runtime = new Map(runs.results.map((run) => [run.server_id, run]));
   const published = [...catalog.values(), ...applications.results.filter((row) => !catalog.has(row.id))];
@@ -89,7 +102,8 @@ async function listCertified(db, catalog) {
       id: row.id, host: row.host, port: row.port, status: 'approved', type: row.type ?? 'legacy',
       name: row.name || run?.name || row.host, description: row.type ? row.description : run?.description ?? '',
       qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: run?.stopped_at == null ? run?.map : undefined,
-      runtime: run ? (run.stopped_at == null ? 'registered' : 'stopped') : 'unregistered', lastRegisteredAt: run?.started_at
+      runtime: run ? (run.stopped_at == null ? 'registered' : 'stopped') : 'unregistered', lastRegisteredAt: run?.started_at,
+      ...publicServerProbe(run, timestamp)
     };
   }).sort((left, right) => left.name.localeCompare(right.name));
 }

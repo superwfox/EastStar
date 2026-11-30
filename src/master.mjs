@@ -3,6 +3,7 @@ import { isPublicIPv4 } from './registry.mjs';
 import { ApiError, encoder, fail, hash, hex, json, noStore, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
 import { createWebsite, registeredServer, registeredServerKey, serverUploadsMatchData } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
+import { confirmServerProbe, handleProbeRunner } from './server-probes.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -297,6 +298,10 @@ export function createMaster(registry, starterData) {
       }
       if (path === '/client/write_persistence' && request.method === 'POST') return await saveLocal(request, db, params);
 
+      if (request.method === 'POST' && ['/server/status-probe/jobs', '/server/status-probe/sent'].includes(path)) {
+        return await handleProbeRunner(request, env, path, catalog, registeredServerKey);
+      }
+
       if (path.startsWith('/server/') || path === '/accounts/write_persistence') {
         if (path === '/accounts/write_persistence' && request.method === 'POST' && !params.get('serverId') && !request.headers.has('Authorization')) {
           // The stock client writes from its local lobby. It has no shared-write grant.
@@ -314,6 +319,9 @@ export function createMaster(registry, starterData) {
         const running = await query(db, 'SELECT 1 FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', server.id, server.boot).first();
         if (!running) fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server run has ended');
 
+        if (path === '/server/status-probe/confirm' && request.method === 'POST') {
+          return await confirmServerProbe(db, server, params.get('challenge'));
+        }
         if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
         if (path === '/accounts/write_persistence' && request.method === 'POST') return await save(request, db, params, server);
         const ticket = params.get('token');

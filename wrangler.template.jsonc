@@ -8,6 +8,7 @@
   "preview_urls": false,
   "keep_vars": true,
   "upload_source_maps": true,
+  "triggers": { "crons": ["*/5 0-16 * * *", "0,30 17-23 * * *"] },
   "assets": {
     "directory": "../dist/cloudflare/assets",
     "binding": "ASSETS",

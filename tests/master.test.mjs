@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMaster } from '../src/master.mjs';
 import { validateRegistry } from '../src/registry.mjs';
-import { hash, now } from '../src/runtime.mjs';
+import { hash, hex, now, sign } from '../src/runtime.mjs';
+import { scheduleServerProbes } from '../src/server-probes.mjs';
 
 function isolatedDatabase({ before } = {}) {
   const sqlite = new DatabaseSync(':memory:');
@@ -32,6 +33,55 @@ function isolatedDatabase({ before } = {}) {
     }
   } };
 }
+
+test('scheduled probes require authorization and publish a confirmed game-port result', async t => {
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const id = '1'.repeat(32);
+  const boot = '2'.repeat(32);
+  const key = 'a'.repeat(64);
+  const token = 'b'.repeat(64);
+  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key }), EASTSTAR_PROBE_TOKEN: token };
+  const catalog = validateRegistry([{ id, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]);
+  const handle = createMaster(catalog, '');
+  const request = (path, options) => handle(new Request('https://eaststar.example' + path, options), env, {});
+  const runner = { Authorization: 'Bearer ' + token };
+  const server = { Authorization: 'Bearer ' + key, 'X-EastStar-Server': id, 'X-EastStar-Boot': boot };
+  const jobs = () => request('/server/status-probe/jobs', { method: 'POST', headers: runner }).then(r => r.json());
+  const state = () => request('/api/site/servers').then(r => r.json()).then(r => r.servers[0]);
+
+  db.sqlite.prepare(`INSERT INTO server_runs
+    (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players, password_hash, mods, started_at)
+    VALUES (?, ?, 1, '1.1.1.1', 37015, 'Test server', '', '', '', 8, '', '{"Mods":[]}', ?)`).run(id, boot, now());
+  assert.equal((await request('/server/status-probe/jobs', { method: 'POST' })).status, 403);
+  assert.deepEqual(await jobs(), { jobs: [] });
+  assert.equal((await state()).reachability, 'unknown');
+  await scheduleServerProbes({ scheduledTime: Date.now() }, env);
+  const { jobs: scheduled } = await jobs();
+  assert.equal(scheduled.length, 1);
+  const [{ payload, signature, challenge }] = scheduled;
+  assert.equal(JSON.parse(payload).type, 'status_probe');
+  assert.deepEqual(await jobs(), { jobs: [] });
+  const bootKey = hex(await sign(key, 'boot:' + boot)).slice(0, 32);
+  assert.equal(signature, hex(await sign(bootKey, payload)));
+  const sent = await request('/server/status-probe/sent', { method: 'POST', headers: runner, body: JSON.stringify({ challenges: [challenge] }) });
+  assert.equal(sent.status, 200);
+  assert.equal((await state()).reachability, 'unknown');
+  const confirmed = await request('/server/status-probe/confirm?challenge=' + challenge, { method: 'POST', headers: server });
+  assert.equal(confirmed.status, 200);
+  const reachable = await state();
+  assert.equal(reachable.reachability, 'reachable');
+  assert.ok(reachable.lastProbedAt && reachable.lastReachableAt);
+  assert.equal(reachable.challenge, undefined);
+
+  db.sqlite.prepare('UPDATE server_status_probes SET scheduled_at = ?').run(now() - 2000);
+  assert.equal((await state()).reachability, 'stale');
+  const [later] = (await jobs()).jobs;
+  await request('/server/status-probe/sent', { method: 'POST', headers: runner,
+    body: JSON.stringify({ challenges: [later.challenge] }) });
+  db.sqlite.prepare('UPDATE server_status_probes SET expires_at = ? WHERE challenge = ?').run(now() - 1, later.challenge);
+  assert.equal((await state()).reachability, 'no_response');
+});
 
 test('registration, real join states and cross-server save fencing', async t => {
   const db = isolatedDatabase();

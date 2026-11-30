@@ -1,0 +1,25 @@
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -1099,6 +1099,21 @@ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
+ 	std::string type = obj["type"].GetString();
+ 
++	if (type == "status_probe" && EastStarGameServer())
++	{
++		if (!obj.HasMember("challenge") || !obj["challenge"].IsString() ||
++			!obj.HasMember("expires") || !obj["expires"].IsInt64())
++			return;
++		const auto now = std::time(nullptr);
++		const std::string challenge = obj["challenge"].GetString();
++		if (!IsHex(challenge, 32) || obj["expires"].GetInt64() <= now || obj["expires"].GetInt64() > now + 60)
++			return;
++		const std::string base = Cvar_ns_masterserver_hostname->GetString();
++		const auto url = fmt::format("{}/server/status-probe/confirm?challenge={}", base, challenge);
++		EastStarRequest(url, "POST", EastStarBoot(), {}, nullptr, 3500L);
++		return;
++	}
++
+ 	if (type == "connect")
+ 	{
+ 		if (!obj.HasMember("token") || !obj["token"].IsString())
+ 		{

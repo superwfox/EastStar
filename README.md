@@ -72,6 +72,14 @@ Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 
 
 迁移 `0003_registry_issues.sql` 启用通知队列，只登记迁移后新增的申请。GitHub 请求失败时会保留待处理任务，维护者再次打开官网审核列表时可重试。若 Token 属于 `superwfox`，在 GitHub 通知设置启用 **Include your own updates**，并在登记仓 **Watch** 设置订阅 Issues。
 
+### 服务器状态与 QQBot
+
+`GET https://eaststar.top/api/site/servers` 是公开 HTTPS JSON 接口，返回 `{ "servers": [...] }`。`runtime` 是登记状态；`reachability` 是游戏 UDP 探测结果，取值为 `unknown`（暂无结果）、`reachable`（已确认可达）、`no_response`（发出探测但没有回执）或 `stale`（上次结果已过期）。`lastProbedAt` 和 `lastReachableAt` 是 Unix 秒数，暂无记录时返回 `null`。
+
+Worker Cron 按 UTC+8 在 08:00–次日 01:00 前每 5 分钟开一个探测窗口，其余时间每 30 分钟开一个。联网的 Windows 或其他 Node.js 24 电脑可运行 `node scripts/probe-game-servers.mjs`，通过 HTTPS 领取任务，再向认证专用服登记的公网游戏端口发送签名 UDP 包。新版专用服收到后向 Worker 回执。探测电脑关机或睡眠后，最后一次结果会过期。
+
+Worker 与探测电脑使用同一个 `EASTSTAR_PROBE_TOKEN`。值为 32 字节随机数的 64 位小写十六进制字符串，Worker 侧使用运行时 Secret，电脑侧使用环境变量。探测电脑需要出站 HTTPS 和 UDP。默认 Worker 地址是 `https://eaststar.top`，本地预览时可通过 `EASTSTAR_PROBE_ORIGIN` 指定。
+
 ### Worker 本地运行与发布
 
 在 `EastStar` 根目录构建后运行以下命令。`--local` 将迁移应用到 Wrangler 本地的 D1。省略 `EASTSTAR_WORKER_NAME` 和 `EASTSTAR_D1_ID` 时，构建会生成供本地使用的配置。
