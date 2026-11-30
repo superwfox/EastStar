@@ -12,8 +12,7 @@ Titanfall 2/
 ├── bin/x64_retail/
 ├── r2/
 └── EastStar/
-    ├── EastStarClient.exe
-    ├── EastStar Client.lnk
+    ├── EastStar Client.exe
     ├── NorthstarLauncher.exe
     ├── EastStarDedicatedServerStart.bat
     ├── prepare-dedicated.ps1
@@ -22,9 +21,9 @@ Titanfall 2/
     └── R2Northstar/
 ```
 
-`EastStar` 文件夹与 `Titanfall2.exe` 同级。打开子目录中的 `EastStarClient.exe` 或 `EastStar Client.lnk` 启动游戏。
+`EastStar` 文件夹与 `Titanfall2.exe` 同级。双击子目录中的 `EastStar Client.exe` 启动游戏。
 
-已采用 `EastStar` 子目录的安装，退出游戏和专用服后可直接覆盖更新。旧版文件散放在游戏根目录时，建议先在解压后的 LTS 中运行 `sweep.bat`。按提示指定游戏根目录并确认清理，再把新版 `EastStar` 文件夹放进游戏目录。脚本会保留旧 Mod 和插件，并列出迁移命令。
+退出游戏和专用服后，可直接覆盖更新 `EastStar` 子目录。旧版文件仍散放在游戏根目录，或旧安装包留下了白图标的快捷方式时，先运行新版 `sweep.bat`。脚本会列出旧启动组件和实验目录，输入 Y 后移至游戏目录旁的 `EastStar-Sweep-*` 备份。恢复时按备份中的相对路径移回即可。原版游戏文件及旧 `R2Northstar` 中的 Mod 和插件会原地保留，脚本会列出 Mod 和插件的迁移命令。
 
 ## 运行专用服
 
@@ -36,13 +35,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 
 在群里联系维护者申请上架并领取开服码。[QQ 交流群](https://qm.qq.com/q/bg0fiK1Yl2)
 
-放行开服码指定的 UDP 端口，打开专用服目录里的 `EastStarDedicatedServerStart.bat`，首次启动时粘贴 `ID:端口:Key` 格式的开服码。凭据会保存在 BAT 同目录的 `token.json`，请妥善保管。同机游玩时，通过 `EastStarClient.exe` 启动客户端。
+放行开服码指定的 UDP 端口，打开专用服目录里的 `EastStarDedicatedServerStart.bat`，首次启动时粘贴 `ID:端口:Key` 格式的开服码。凭据会保存在 BAT 同目录的 `token.json`，请妥善保管。同机游玩时，通过 `EastStar Client.exe` 启动客户端。
 
 终端日志可以用鼠标滚轮翻阅，命令按 `Tab` 补全，聊天以全角 `：` 开头，`Ctrl+C` 正常关服。低 TPS 自动重启默认启用，可通过 `/config` 切换。最近 60 秒的平均 TPS 降至目标值的 90% 时，专用服会预约本局结算后重启。例如目标为 60 TPS 时，阈值为 54 TPS。
 
 专用服默认向玩家分发实时 TPS，玩家按 `Tab` 可在计分板的 Ping 右侧查看。服主可在终端输入 `/config`，选中「向玩家分发 TPS」后按 `Enter` 切换。玩家可通过 `ns_eaststar_show_tps 0` 关闭自己的显示。
 
 `/config` 默认开启对局举报。玩家在对局内打开控制台，输入 `!report <玩家名> <原因>`，按 `Tab` 可补全玩家名。请用一句话描述原因，官网维护者可查看举报。
+
+`/config` 默认开启反作弊。专用服根据铁驭常用直射武器的命中和视角记录识别魔法子弹、暴力自瞄与持续锁定。首次记录会在聊天中提示。同局同一类型达到 5 条记录，或提示后收到对该目标的一条有效举报，已登记专用服会提交全网封禁。封禁确认后会踢出玩家并显示公告。
 
 上线服可在 `/config` 启用 TTDM 对局上传，默认关闭。专用服使用自己的开服凭据，每服 10 分钟最多上传 3 次。配置会在下一局录制时生效，关掉后会停止本局录制。
 

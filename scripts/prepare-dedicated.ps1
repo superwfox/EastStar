@@ -77,7 +77,7 @@ try {
     $excludedDirectories += @('bin\x64_dedi', 'r2\maps', 'r2\paks', 'r2\sound', 'r2\media', 'r2\screenshots') |
         ForEach-Object { Join-Path $game $_ }
     $excludedFiles = @('*client_sp_*.vpk', 'token.json', 'token.json.tmp-*', 'eaststar-dedicated-*.cfg', '*.zip',
-        'EastStarClient.exe', 'EastStarClient.pdb', 'EastStar Client.lnk', 'prepare-dedicated.ps1', 'sweep.bat', 'sweep.ps1')
+        'EastStarClient.exe', 'EastStarClient.pdb', 'EastStar Client.exe', 'EastStar Client.lnk', 'prepare-dedicated.ps1', 'sweep.bat', 'sweep.ps1')
     $excludedFiles += $launcherFiles + @('Northstar.dll', 'Northstar.pdb', 'NorthstarLauncher.pdb')
     $excludedFiles += @(Get-ChildItem -LiteralPath (Join-Path $game 'r2\cfg') -Filter '*.ekv' -File |
         ForEach-Object { $_.FullName })

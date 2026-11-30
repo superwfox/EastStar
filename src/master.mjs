@@ -3,6 +3,7 @@ import { isPublicIPv4 } from './registry.mjs';
 import { ApiError, encoder, fail, hash, hex, json, noStore, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
 import { createWebsite, registeredServer, registeredServerKey, serverUploadsMatchData } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
+import { enforceAimDetection } from './anticheat.mjs';
 import { confirmServerProbe, handleProbeRunner } from './server-probes.mjs';
 
 const persistenceLimit = 0xddcd;
@@ -323,6 +324,7 @@ export function createMaster(registry, starterData) {
           return await confirmServerProbe(db, server, params.get('challenge'));
         }
         if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
+        if (path === '/server/anticheat/ban' && request.method === 'POST') return await enforceAimDetection(request, db, server, uidOf);
         if (path === '/accounts/write_persistence' && request.method === 'POST') return await save(request, db, params, server);
         const ticket = params.get('token');
         if (!ticketPattern.test(ticket ?? '')) fail(400, 'BAD_REQUEST', 'Invalid join ticket');

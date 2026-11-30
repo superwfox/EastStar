@@ -65,13 +65,19 @@ bool function EastStarReport_Receive( entity reporter, array<string> args )
 			targets.append( player )
 	if ( targets.len() != 1 )
 		EastStarReport_Message( reporter, "举报未发送", "没有找到唯一的在场玩家，请按 Tab 选择。" )
-	else if ( !NSEastStarSubmitPlayerReport( reporter.GetUID(), targets[0].GetUID(), args[1] ) )
-		EastStarReport_Message( reporter, "举报未发送", "请检查原因长度，或稍后重试。" )
+	else
+	{
+		string target = targets[0].GetUID()
+		if ( !NSEastStarSubmitPlayerReport( reporter.GetUID(), target, args[1], EastStarAim_ReportMatch( target ) ) )
+			EastStarReport_Message( reporter, "举报未发送", "请检查原因长度，或稍后重试。" )
+	}
 	return true
 }
 
-void function EastStarReport_Result( string reporterId, bool sent )
+void function EastStarReport_Result( string reporterId, string target, string warnedMatch, string reportId, bool sent )
 {
+	if ( sent )
+		EastStarAim_ReportAccepted( target, warnedMatch, reportId )
 	foreach ( entity player in GetPlayerArray() )
 		if ( player.GetUID() == reporterId )
 			EastStarReport_Message( player, sent ? "举报已提交" : "举报未发送",

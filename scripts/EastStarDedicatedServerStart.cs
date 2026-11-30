@@ -12,10 +12,10 @@ using System.Threading;
 
 public sealed class EastStarDedicatedTui
 {
-    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload" };
-    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局" };
-    private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload" };
-    private readonly bool[] config = { true, true, true, false };
+    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat" };
+    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊" };
+    private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat" };
+    private readonly bool[] config = { true, true, true, false, true };
     private bool restartOnLowTps { get { return config[0]; } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
     private const string ChatPrefix = "\uff1a";

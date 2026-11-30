@@ -335,11 +335,14 @@ static std::string EastStarBoot()
 	return eastStarBootId;
 }
 
-ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target, string reasonHex", "", ScriptContext::SERVER)
+#include "eaststar-anticheat.inl"
+
+ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target, string reasonHex, string warnedMatch", "", ScriptContext::SERVER)
 {
 	std::string reporter = g_pSquirrel[context]->getstring(sqvm, 1);
 	std::string target = g_pSquirrel[context]->getstring(sqvm, 2);
 	std::string_view encoded = g_pSquirrel[context]->getstring(sqvm, 3);
+	std::string warnedMatch = g_pSquirrel[context]->getstring(sqvm, 4);
 	std::string boot = EastStarBoot();
 	static std::atomic<unsigned> pending = 0;
 	bool queued = false;
@@ -364,11 +367,21 @@ ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target
 			try
 			{
 				std::thread([base = std::string(Cvar_ns_masterserver_hostname->GetString()), boot = std::move(boot),
-					reporter = std::move(reporter), json = std::string(body.GetString(), body.GetSize())]
+					reporter = std::move(reporter), target = std::move(target), warnedMatch = std::move(warnedMatch),
+					json = std::string(body.GetString(), body.GetSize())]
 				{
 					ScopeGuard done([] { pending.fetch_sub(1); });
 					const auto response = EastStarRequest(base + "/server/reports", "POST", boot, {}, nullptr, 3500L, &json);
-					g_pSquirrel[ScriptContext::SERVER]->AsyncCall("EastStarReport_Result", reporter, response.status == 201);
+					std::string report;
+					if (response.status == 201 && !warnedMatch.empty())
+					{
+						rapidjson::Document created;
+						created.Parse(response.body.data(), response.body.size());
+						if (created.IsObject() && created.HasMember("id") && created["id"].IsUint64())
+							report = std::to_string(created["id"].GetUint64());
+					}
+					g_pSquirrel[ScriptContext::SERVER]->AsyncCall("EastStarReport_Result",
+						reporter, target, warnedMatch, report, response.status == 201);
 				}).detach();
 				queued = true;
 			}

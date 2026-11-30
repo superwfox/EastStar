@@ -31,6 +31,7 @@ if (verify) {
   console.log(`EastStar patches apply to Northstar ${tag} (${commit}).`);
 } else {
   copyFileSync(join(root, 'native', 'eaststar.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar.inl'));
+  copyFileSync(join(root, 'native', 'eaststar-anticheat.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar-anticheat.inl'));
   copyFileSync(join(root, 'native', 'eaststar-dedicated-tui.inl'), join(target, 'launcher', 'primedev', 'dedicated', 'eaststar-dedicated-tui.inl'));
   copyFileSync(join(root, 'native', 'eaststar-install.h'), join(target, 'launcher', 'primedev', 'config', 'eaststar-install.h'));
   const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
@@ -45,6 +46,7 @@ if (verify) {
     { Name: 'ns_eaststar_share_tps', DefaultValue: '1' },
     { Name: 'ns_eaststar_show_tps', DefaultValue: '1', Flags: 'ARCHIVE_PLAYERPROFILE' },
     { Name: 'ns_eaststar_report', DefaultValue: '1' },
+    { Name: 'ns_eaststar_anticheat', DefaultValue: '1' },
     { Name: 'ns_eaststar_ttdm_upload', DefaultValue: '0' }
   );
   custom.Scripts.push({
@@ -60,9 +62,13 @@ if (verify) {
     Path: 'eaststar_ttdm_recorder.nut',
     RunOn: 'SERVER && MP && !LOBBY',
     ServerCallback: { After: 'EastStarTtdm_Init' }
+  }, {
+    Path: 'eaststar_anticheat.nut',
+    RunOn: 'SERVER && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarAim_Init' }
   });
   writeFileSync(customManifest, JSON.stringify(custom, null, '\t') + '\n');
-  for (const file of ['eaststar_scoreboard_tps.nut', 'eaststar_player_report.nut', 'eaststar_ttdm_recorder.nut']) {
+  for (const file of ['eaststar_scoreboard_tps.nut', 'eaststar_player_report.nut', 'eaststar_ttdm_recorder.nut', 'eaststar_anticheat.nut']) {
     copyFileSync(join(root, 'native', file), join(customMod, 'mod', 'scripts', 'vscripts', file));
   }
   const scoreboard = join(customMod, 'keyvalues', 'resource', 'ui');
@@ -77,7 +83,6 @@ if (verify) {
   writeFileSync(modsBuild, modsSource.replace(modInput, `${modInput}\n      ../mods/${simplified}`));
   copyFileSync(join(root, 'native', 'eaststar_client.ico'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.ico'));
   copyFileSync(join(root, 'native', 'eaststar_client.cpp'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.cpp'));
-  copyFileSync(join(root, 'native', 'EastStar Client.lnk'), join(target, 'nix', 'EastStarClient.lnk'));
   for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs',
     'prepare-dedicated.ps1', 'sweep.bat', 'sweep.ps1']) {
     copyFileSync(join(root, 'scripts', file), join(target, 'nix', file));

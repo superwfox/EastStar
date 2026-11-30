@@ -48,59 +48,77 @@ function Show-OldContent([string]$Folder, [string]$Label, [string]$TargetFolder)
     }
 }
 
-$legacyFiles = @('EastStarClient.exe', 'EastStarClient.pdb', 'EastStar Client.lnk',
-    'EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs')
-$legacyEastStar = @($legacyFiles | Where-Object {
-    Test-Path -LiteralPath (Join-Path $game $_) -PathType Leaf
-}).Count -gt 0
-if ($legacyEastStar) {
-    $legacyFiles += @('NorthstarLauncher.exe', 'NorthstarLauncher.pdb', 'Northstar.dll', 'Northstar.pdb', 'prepare-dedicated.ps1')
-    $profileFolder = Get-Item -LiteralPath $oldProfile -ErrorAction SilentlyContinue
-    if ($profileFolder -and !(($profileFolder.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
-        $legacyFiles += @('R2Northstar\Northstar.dll', 'R2Northstar\Northstar.pdb')
-    }
-    $oldBin = Get-Item -LiteralPath (Join-Path $game 'bin') -ErrorAction SilentlyContinue
-    $oldStubs = Get-Item -LiteralPath (Join-Path $game 'bin\x64_dedi') -ErrorAction SilentlyContinue
-    if ($oldBin -and $oldStubs -and !(($oldBin.Attributes -bor $oldStubs.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
-        foreach ($name in @('GFSDK_SSAO.win64.dll', 'GFSDK_TXAA.win64.dll', 'd3d11.dll')) {
-            $relative = "bin\x64_dedi\$name"
-            if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $relative) -PathType Leaf) {
-                $legacyFiles += $relative
-            }
+function Get-LegacyItem([string]$RelativePath, [switch]$Directory) {
+    $item = Get-Item -LiteralPath (Join-Path $game $RelativePath) -Force -ErrorAction SilentlyContinue
+    if (!$item -or [bool]$item.PSIsContainer -ne [bool]$Directory) { return }
+    for ($entry = $item; $entry; $entry = Get-Item -LiteralPath $parentPath -Force) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Warning "跳过链接路径：$($entry.FullName)"
+            return
         }
+        $parentPath = Split-Path -Parent $entry.FullName
+        if (!$parentPath) { break }
     }
-    $retail = Get-Item -LiteralPath (Join-Path $game 'bin\x64_retail') -ErrorAction SilentlyContinue
-    $proxyPath = Join-Path $game 'bin\x64_retail\wsock32.dll'
-    if ($oldBin -and $retail -and !(($oldBin.Attributes -bor $retail.Attributes) -band [IO.FileAttributes]::ReparsePoint) -and
-        (Test-Path -LiteralPath $proxyPath -PathType Leaf) -and
-        [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($proxyPath)).Contains('Northstar Wsock32 Proxy Error')) {
-        $legacyFiles += @('bin\x64_retail\wsock32.dll', 'bin\x64_retail\wsock32.pdb')
+    return $item
+}
+
+$launchers = @('EastStarMenuIsolated.bat', 'EastStarMenuLauncher.exe', 'EastStarMenuLauncher.pdb',
+    'EastStarClient.exe', 'EastStar Client.exe', 'EastStarClient.pdb', 'EastStar Client.lnk',
+    'EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs')
+$foundLaunchers = @($launchers | Where-Object { Get-LegacyItem $_ })
+$targets = @()
+$testProfile = Get-LegacyItem 'R2EastStarMenuTest' -Directory
+if ($foundLaunchers.Count -or $testProfile) {
+    $targets += @('NorthstarLauncher.exe', 'NorthstarLauncher.pdb', 'Northstar.dll', 'Northstar.pdb',
+        'ns_startup_args.txt', 'ns_startup_args_dedi.txt', 'prepare-dedicated.ps1',
+        'R2Northstar\Northstar.dll', 'R2Northstar\Northstar.pdb',
+        'bin\x64_dedi\d3d11.dll', 'bin\x64_dedi\dxgi.dll',
+        'bin\x64_dedi\GFSDK_SSAO.win64.dll', 'bin\x64_dedi\GFSDK_TXAA.win64.dll') |
+        Where-Object { Get-LegacyItem $_ }
+    $proxy = Get-LegacyItem 'bin\x64_retail\wsock32.dll'
+    if ($proxy -and [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($proxy.FullName)).Contains('Northstar Wsock32 Proxy Error')) {
+        $targets += 'bin\x64_retail\wsock32.dll'
+        if (Get-LegacyItem 'bin\x64_retail\wsock32.pdb') { $targets += 'bin\x64_retail\wsock32.pdb' }
     }
 }
-$targets = @($legacyFiles | ForEach-Object { Join-Path $game $_ } |
-    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+if ((Get-LegacyItem 'EastStar\NorthstarLauncher.exe') -and (Get-LegacyItem 'EastStar\R2Northstar\Northstar.dll')) {
+    $targets += @('EastStar\EastStarClient.exe', 'EastStar\EastStar Client.lnk') |
+        Where-Object { Get-LegacyItem $_ }
+}
+if ($testProfile) { $targets += 'R2EastStarMenuTest' }
+$targets += $foundLaunchers
 
-if ($targets.Count -gt 0) {
-    Write-Host '以下文件属于旧版 EastStar 启动组件：'
+if ($targets.Count) {
+    $parent = Split-Path -Parent $game
+    if (!$parent) { throw '请将游戏安装在独立文件夹中，以便在游戏目录外创建备份。' }
+    $backupName = 'EastStar-Sweep-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $backup = Join-Path $parent $backupName
+    Write-Host "将以下旧项目移至备份：$backup"
     $targets | ForEach-Object { Write-Host "  $_" }
-    if ((Read-Host '输入 Y 清理这些文件，直接回车则跳过') -eq 'Y') {
-        if (Get-Process -Name Titanfall2, NorthstarLauncher, EastStarClient -ErrorAction SilentlyContinue) {
+    if ((Read-Host '输入 Y 归档，直接回车则跳过') -eq 'Y') {
+        if (Get-Process -Name Titanfall2, NorthstarLauncher, EastStarMenuLauncher, EastStarClient, 'EastStar Client', r2ds -ErrorAction SilentlyContinue) {
             Write-Warning '检测到游戏或专用服正在运行。退出后可重新执行清理。'
         } else {
-            $removed = 0
-            foreach ($target in $targets) {
+            New-Item -ItemType Directory -Path $backup | Out-Null
+            $moved = 0
+            foreach ($relative in $targets) {
                 try {
-                    Remove-Item -LiteralPath $target
-                    $removed++
+                    $item = Get-LegacyItem $relative -Directory:($relative -eq 'R2EastStarMenuTest')
+                    if (!$item) { throw '源路径已变化。' }
+                    $destination = Join-Path $backup $relative
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+                    Move-Item -LiteralPath $item.FullName -Destination $destination
+                    $moved++
                 } catch {
-                    Write-Warning "无法清理：$target（$($_.Exception.Message)）"
+                    Write-Warning "无法归档：$relative（$($_.Exception.Message)）"
+                    break
                 }
             }
-            Write-Host ("已清理 {0} 个旧文件。" -f $removed)
+            Write-Host "已归档 $moved / $($targets.Count) 项。恢复时可把备份内容按原路径移回游戏目录。"
         }
     }
 } else {
-    Write-Host '游戏根目录没有找到可清理的旧版 EastStar 启动文件。'
+    Write-Host '没有找到可归档的旧版 EastStar 启动组件或实验目录。'
 }
 
 Write-Host '旧目录的 Mod 和插件均已保留。安装新版并关闭游戏后，可用下面的命令逐项迁移。'

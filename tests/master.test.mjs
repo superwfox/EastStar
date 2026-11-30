@@ -83,6 +83,67 @@ test('scheduled probes require authorization and publish a confirmed game-port r
   assert.equal((await state()).reachability, 'no_response');
 });
 
+test('anti-cheat seals authenticated bans and does not replay them after manual unban', async t => {
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const id = 'a'.repeat(32);
+  const other = 'b'.repeat(32);
+  const boot = 'c'.repeat(32);
+  const key = 'd'.repeat(64);
+  const target = '18446744073709551612';
+  const reporter = '11';
+  const otherTarget = '12';
+  const clock = now();
+  const token = '9'.repeat(32);
+  const tokenHash = await hash(token);
+  const catalog = validateRegistry([
+    { id, owner: 'maintainer', host: '1.1.1.1', port: 37015 },
+    { id: other, owner: 'maintainer', host: '1.0.0.1', port: 37016 }
+  ]);
+  const handle = createMaster(catalog, '');
+  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key, [other]: key }) };
+  const req = (path, options) => handle(new Request('https://eaststar.example' + path, options), env, {});
+  const server = { Authorization: 'Bearer ' + key, 'X-EastStar-Server': id, 'X-EastStar-Boot': boot };
+  const insertPlayer = db.sqlite.prepare('INSERT INTO players VALUES (?, ?, ?, ?)');
+  const insertJoin = db.sqlite.prepare(`INSERT INTO joins (ticket, uid, server_id, boot_id, state, expires)
+    VALUES (?, ?, ?, ?, 'active', 0)`);
+  const insertRun = db.sqlite.prepare(`INSERT INTO server_runs
+    (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players, password_hash, mods, started_at)
+    VALUES (?, ?, 1, ?, ?, 'Fixture server', '', 'mp_angel_city', '', 8, '', '{"Mods":[]}', ?)`);
+  insertRun.run(id, boot, '1.1.1.1', 37015, clock);
+  insertRun.run(other, boot, '1.0.0.1', 37016, clock);
+  for (const [uid, name, ticket, host] of [[target, 'Pilot', '1', id], [reporter, 'Witness', '2', id],
+    [otherTarget, 'Other pilot', '3', other]]) {
+    insertPlayer.run(uid, name, tokenHash, clock + 60);
+    insertJoin.run(ticket.repeat(31), uid, host, boot);
+  }
+  const samples = Array.from({ length: 5 }, (_, i) => ({
+    victim: reporter, weapon: 'mp_weapon_car', at: 3000 * i, error: 36, turn: 0, tracked: 0
+  }));
+  const body = { target, match: '1'.repeat(32), kind: 'silent', warnedAt: String(clock), report: '', evidence: samples };
+  const ban = (payload, headers = server) => req('/server/anticheat/ban', { method: 'POST', headers, body: JSON.stringify(payload) });
+  assert.equal((await ban(body, {})).status, 403);
+  assert.equal((await ban({ ...body, target: otherTarget })).status, 409);
+  assert.equal((await ban({ ...body, evidence: samples.slice(0, 4) })).status, 400);
+  assert.equal((await ban({ ...body, evidence: [samples[0]], report: '99' })).status, 409);
+  assert.equal((await ban(body)).status, 200);
+  assert.equal((await ban(body)).status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM anticheat_bans').get().n, 1);
+  assert.equal(db.sqlite.prepare('SELECT revision FROM report_snapshot_state WHERE id = 1').get().revision, 1);
+  const join = await req('/client/auth_with_server?' + new URLSearchParams({ id: target, playerToken: token, server: other }), { method: 'POST' });
+  assert.equal(join.status, 403);
+
+  db.sqlite.prepare('DELETE FROM player_bans WHERE uid = ?').run(target);
+  assert.equal((await ban(body)).status, 409);
+  const report = await req('/server/reports', { method: 'POST', headers: server,
+    body: JSON.stringify({ reporter, target, reason: 'Unexpected aim during the match' }) });
+  assert.equal(report.status, 201);
+  const reportId = String((await report.json()).id);
+  assert.equal((await ban({ ...body, match: '2'.repeat(32), report: reportId, evidence: [samples[0]] })).status, 200);
+  db.sqlite.prepare('DELETE FROM player_bans WHERE uid = ?').run(target);
+  assert.equal((await ban({ ...body, match: '3'.repeat(32), report: reportId, evidence: [samples[0]] })).status, 409);
+});
+
 test('registration, real join states and cross-server save fencing', async t => {
   const db = isolatedDatabase();
   t.after(() => db.sqlite.close());
