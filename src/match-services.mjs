@@ -29,14 +29,15 @@ export async function submitPlayerReport(request, db, server, uidOf) {
   }
   const timestamp = now();
   const row = await query(db, `INSERT INTO player_reports
-    (server_id, boot_id, reporter_uid, target_uid, map, reason, created_at)
-    SELECT server_id, boot_id, ?, ?, map, ?, ? FROM server_runs
-    WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL
+    (server_id, boot_id, reporter_uid, target_uid, reporter_name, target_name, map, reason, created_at)
+    SELECT run.server_id, run.boot_id, reporter.uid, target.uid, reporter.username, target.username, run.map, ?, ?
+    FROM server_runs AS run JOIN players AS reporter ON reporter.uid = ? JOIN players AS target ON target.uid = ?
+    WHERE run.server_id = ? AND run.boot_id = ? AND run.stopped_at IS NULL
     AND EXISTS (SELECT 1 FROM joins WHERE uid = ? AND server_id = ? AND boot_id = ? AND state = 'active')
     AND EXISTS (SELECT 1 FROM joins WHERE uid = ? AND server_id = ? AND boot_id = ? AND state = 'active')
     AND NOT EXISTS (SELECT 1 FROM player_reports WHERE reporter_uid = ? AND created_at > ?)
-    RETURNING id`, reporter, target, reason, timestamp, server.id, server.boot,
-  reporter, server.id, server.boot, target, server.id, server.boot, reporter, timestamp - 30).first();
+    RETURNING id`, reason, timestamp, reporter, target, server.id, server.boot,
+    reporter, server.id, server.boot, target, server.id, server.boot, reporter, timestamp - 30).first();
   if (!row) fail(409, 'REPORT_UNAVAILABLE', 'Both players must be in the match. Wait 30 seconds between reports');
   return json({ success: true, id: row.id }, 201);
 }
@@ -44,7 +45,7 @@ export async function submitPlayerReport(request, db, server, uidOf) {
 export async function listPlayerReports(db, cursor) {
   const before = cursor == null ? Number.MAX_SAFE_INTEGER : Number(cursor);
   if (!Number.isSafeInteger(before) || before < 1) fail(400, 'bad_request');
-  const { results } = await query(db, `SELECT id, server_id, reporter_uid, target_uid, map, reason, created_at
+  const { results } = await query(db, `SELECT id, server_id, reporter_name, target_name, map, reason, created_at
     FROM player_reports WHERE id < ? ORDER BY id DESC LIMIT 26`, before).all();
   const reports = results.slice(0, 25);
   return json({ reports, next: results.length > 25 ? reports.at(-1).id : null });
