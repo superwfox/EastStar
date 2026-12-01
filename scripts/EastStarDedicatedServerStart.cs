@@ -6,16 +6,21 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
 public sealed class EastStarDedicatedTui
 {
-    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat" };
-    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊" };
+    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled" };
+    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码" };
     private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat" };
-    private readonly bool[] config = { true, true, true, false, true };
+    private const int PasswordOption = 5;
+    private const int PasswordCharacterLimit = 32;
+    private const string PasswordCommand = "/password";
+    private const string PasswordSetting = "password_dpapi";
+    private readonly bool[] config = { true, true, true, false, true, false };
     private bool restartOnLowTps { get { return config[0]; } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
     private const string ChatPrefix = "\uff1a";
@@ -59,6 +64,11 @@ public sealed class EastStarDedicatedTui
     private bool restart;
     private bool restartPending;
     private bool configOpen;
+    private bool passwordEditing;
+    private bool passwordManaged;
+    private bool hasLegacyPassword;
+    private string protectedPassword = "";
+    private string passwordHex = "";
     private int configSelection;
     private bool dirty = true;
     private bool restored;
@@ -113,10 +123,32 @@ public sealed class EastStarDedicatedTui
         {
             foreach (string setting in File.ReadLines(configPath))
             {
-                string[] parts = setting.Trim().Split('=');
+                string[] parts = setting.Trim().Split(new[] { '=' }, 2);
+                if (parts.Length != 2)
+                    continue;
+                if (parts[0] == PasswordSetting)
+                    protectedPassword = parts[1];
                 int index = Array.IndexOf(ConfigKeys, parts[0]);
-                if (index >= 0 && parts.Length == 2 && (parts[1] == "0" || parts[1] == "1"))
+                if (index >= 0 && (parts[1] == "0" || parts[1] == "1"))
+                {
                     config[index] = parts[1] == "1";
+                    if (index == PasswordOption)
+                        passwordManaged = true;
+                }
+            }
+            if (protectedPassword.Length > 0)
+            {
+                try
+                {
+                    byte[] encrypted = Convert.FromBase64String(protectedPassword);
+                    passwordHex = EncodePassword(ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser));
+                }
+                catch (Exception error)
+                {
+                    if (!(error is CryptographicException) && !(error is FormatException))
+                        throw;
+                    throw new InvalidOperationException("无法读取专用服密码。请使用保存该密码的 Windows 用户启动。");
+                }
             }
         }
         AddLine("Starting EastStar dedicated server on UDP " + port + ".");
@@ -126,6 +158,7 @@ public sealed class EastStarDedicatedTui
             start.Arguments = "-dedicated -multiple -eaststar-tui -port " + port.ToString(CultureInfo.InvariantCulture);
             for (int index = 1; index < ConfigCommands.Length; index++)
                 start.Arguments += " +" + ConfigCommands[index] + " " + (config[index] ? "1" : "0");
+            start.EnvironmentVariables["EASTSTAR_TUI_PASSWORD"] = passwordManaged ? PasswordMode(config[PasswordOption], passwordHex) : "legacy";
             active = stopping = restart = restartPending = restored = false;
             targetTps = 0;
             commands = new string[0];
@@ -213,6 +246,17 @@ public sealed class EastStarDedicatedTui
                 matchClock = NoMatchClock;
                 dirty = true;
             }
+            else if (fields[0] == "password_state" && fields.Length == 3)
+            {
+                hasLegacyPassword = fields[2] == "1";
+                if (!passwordManaged)
+                    config[PasswordOption] = fields[1] == "1";
+                dirty = true;
+            }
+            else if (fields[0] == "password_wait")
+                AddLine("密码已保存，MS 尚未确认，正在重试。");
+            else if (fields[0] == "password_synced")
+                AddLine("MS 已同步专用服密码设置。");
             else if (fields[0] == "progress" && fields.Length == 3)
             {
                 int elapsed, duration;
@@ -266,9 +310,37 @@ public sealed class EastStarDedicatedTui
     private void ToggleConfig(StreamWriter stdin)
     {
         bool enabled = !config[configSelection];
-        var settings = new string[ConfigKeys.Length];
-        for (int index = 0; index < settings.Length; index++)
-            settings[index] = ConfigKeys[index] + "=" + ((index == configSelection ? enabled : config[index]) ? "1" : "0");
+        if (configSelection == PasswordOption)
+        {
+            if (enabled && passwordHex.Length == 0 && !hasLegacyPassword)
+                OpenPasswordPrompt();
+            else
+                ApplyPassword(stdin, enabled, passwordHex, protectedPassword);
+            return;
+        }
+        if (!SaveConfig(configSelection, enabled, passwordManaged, protectedPassword))
+            return;
+        config[configSelection] = enabled;
+        if (configSelection != 0)
+            Send(stdin, ConfigCommands[configSelection] + " " + (enabled ? "1" : "0"));
+        if (!restartOnLowTps && restartPending && Send(stdin, Protocol + "restart_cancel"))
+        {
+            restartPending = false;
+            AddLine("已取消本局后的自动重启。");
+        }
+        UpdateStatus();
+    }
+
+    private bool SaveConfig(int changed, bool enabled, bool managePassword, string encrypted)
+    {
+        var settings = new List<string>();
+        for (int index = 0; index < ConfigKeys.Length; index++)
+        {
+            if (index != PasswordOption || managePassword)
+                settings.Add(ConfigKeys[index] + "=" + ((index == changed ? enabled : config[index]) ? "1" : "0"));
+        }
+        if (encrypted.Length > 0)
+            settings.Add(PasswordSetting + "=" + encrypted);
         string temporary = configPath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
@@ -286,18 +358,67 @@ public sealed class EastStarDedicatedTui
             try { File.Delete(temporary); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            return false;
+        }
+        return true;
+    }
+
+    private static string EncodePassword(byte[] bytes)
+    {
+        return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+    }
+
+    private static string PasswordMode(bool enabled, string hex)
+    {
+        return !enabled ? "off" : hex.Length == 0 ? "legacy" : hex;
+    }
+
+    private bool ApplyPassword(StreamWriter stdin, bool enabled, string hex, string encrypted)
+    {
+        if (!SaveConfig(PasswordOption, enabled, true, encrypted))
+            return false;
+        config[PasswordOption] = enabled;
+        passwordManaged = true;
+        passwordHex = hex;
+        protectedPassword = encrypted;
+        if (Send(stdin, Protocol + "password\t" + PasswordMode(enabled, hex)))
+            AddLine("密码设置已保存，正在同步至 MS。");
+        return true;
+    }
+
+    private void OpenPasswordPrompt()
+    {
+        passwordEditing = true;
+        input = "";
+        caret = 0;
+    }
+
+    private void SubmitPassword(StreamWriter stdin)
+    {
+        if (input.Length == 0 || input.Length > PasswordCharacterLimit || input.Any(char.IsControl))
+        {
+            AddLine("密码须符合游戏输入限制：1 至 32 个字符，不含控制字符。");
             return;
         }
-
-        config[configSelection] = enabled;
-        if (configSelection != 0)
-            Send(stdin, ConfigCommands[configSelection] + " " + (enabled ? "1" : "0"));
-        if (!restartOnLowTps && restartPending && Send(stdin, Protocol + "restart_cancel"))
+        byte[] bytes = Encoding.UTF8.GetBytes(input);
+        try
         {
-            restartPending = false;
-            AddLine("已取消本局后的自动重启。");
+            string encrypted = Convert.ToBase64String(ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser));
+            if (ApplyPassword(stdin, true, EncodePassword(bytes), encrypted))
+            {
+                passwordEditing = false;
+                input = "";
+                caret = 0;
+            }
         }
-        UpdateStatus();
+        catch (CryptographicException)
+        {
+            AddLine("Windows 无法加密保存专用服密码。");
+        }
+        finally
+        {
+            Array.Clear(bytes, 0, bytes.Length);
+        }
     }
 
     private static bool ReadNumber(string value, out double number)
@@ -375,7 +496,7 @@ public sealed class EastStarDedicatedTui
         }
         if (stopping)
             return;
-        if (configOpen)
+        if (configOpen && !passwordEditing)
         {
             if (key.Key == ConsoleKey.Escape)
                 configOpen = false;
@@ -387,7 +508,7 @@ public sealed class EastStarDedicatedTui
                 ToggleConfig(stdin);
             return;
         }
-        if (key.Key == ConsoleKey.Tab)
+        if (key.Key == ConsoleKey.Tab && !passwordEditing)
         {
             CompleteCommand((key.Modifiers & ConsoleModifiers.Shift) != 0);
             return;
@@ -396,9 +517,17 @@ public sealed class EastStarDedicatedTui
         switch (key.Key)
         {
             case ConsoleKey.Enter:
+                if (passwordEditing)
+                {
+                    SubmitPassword(stdin);
+                    break;
+                }
                 string line = input.Trim();
                 if (line.Equals("/config", StringComparison.OrdinalIgnoreCase))
                     configOpen = true;
+                else if (line.Equals(PasswordCommand, StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith(PasswordCommand + " ", StringComparison.OrdinalIgnoreCase))
+                    OpenPasswordPrompt();
                 else if (line.StartsWith(ChatPrefix, StringComparison.Ordinal))
                 {
                     string message = line.Substring(1).Trim();
@@ -412,7 +541,7 @@ public sealed class EastStarDedicatedTui
                 input = "";
                 caret = scroll = 0;
                 break;
-            case ConsoleKey.Escape: input = ""; caret = 0; break;
+            case ConsoleKey.Escape: passwordEditing = false; input = ""; caret = 0; break;
             case ConsoleKey.LeftArrow: caret = Math.Max(0, caret - 1); break;
             case ConsoleKey.RightArrow: caret = Math.Min(input.Length, caret + 1); break;
             case ConsoleKey.Home: caret = 0; break;
@@ -424,7 +553,10 @@ public sealed class EastStarDedicatedTui
                 if (caret < input.Length) input = input.Remove(caret, 1);
                 break;
             default:
-                if (!char.IsControl(key.KeyChar) && input.Length < 1024)
+                if (!passwordEditing && key.KeyChar == ' ' && caret == input.Length &&
+                    input.Equals(PasswordCommand, StringComparison.OrdinalIgnoreCase))
+                    OpenPasswordPrompt();
+                else if (!char.IsControl(key.KeyChar) && input.Length < (passwordEditing ? 128 : 1024))
                 {
                     input = input.Insert(caret, key.KeyChar.ToString());
                     caret++;
@@ -489,14 +621,19 @@ public sealed class EastStarDedicatedTui
         if (configRows > 0)
         {
             string target = targetTps > 0 ? targetTps.ToString("0.###") : "--";
-            DrawRow(top + logHeight, Fit("配置    目标 TPS " + target + "（base_tickinterval_mp）", cells), cells);
+            string heading = Fit("配置    目标 TPS " + target + "（base_tickinterval_mp）", cells);
+            int configWidth = Width(heading);
+            DrawRow(top + logHeight, heading, cells);
             int first = Math.Max(0, configSelection - configRows + 2);
             for (int row = 0; row < configRows - 1; row++)
             {
                 int option = first + row;
-                string setting = (option == configSelection ? "› " : "  ") + ConfigLabels[option] +
-                    "  [" + (config[option] ? "开启" : "关闭") + "]";
-                DrawRow(top + logHeight + 1 + row, Fit(setting, cells), cells);
+                string state = Fit(config[option] ? "[开启]" : "[关闭]", configWidth);
+                int stateColumn = configWidth - Width(state);
+                string label = Fit((option == configSelection ? "› " : "  ") + ConfigLabels[option],
+                    Math.Max(0, stateColumn - 2));
+                string help = option == PasswordOption ? "  （使用 /password 设置密码）" : "";
+                DrawRow(top + logHeight + 1 + row, label + new string(' ', stateColumn - Width(label)) + state + help, cells);
             }
         }
 
@@ -510,18 +647,22 @@ public sealed class EastStarDedicatedTui
             Console.ResetColor();
         }
 
-        string hint = stopping ? "正在关服…" : configOpen ? "↑↓ 选择 · Enter 切换 · Esc 返回" :
+        string hint = stopping ? "正在关服…" : passwordEditing ? "Enter 保存并启用 · Esc 取消" :
+            configOpen ? "↑↓ 选择 · Enter 切换 · Esc 返回" :
             input.Length > 0 && !input.StartsWith(ChatPrefix, StringComparison.Ordinal) ? "按 Tab 补全命令" : "";
-        hint = Fit(hint, Math.Max(0, cells - 4));
+        string prompt = passwordEditing && cells >= 8 ? "密码> " : "> ";
+        int promptWidth = Width(prompt);
+        string shown = passwordEditing ? new string('*', input.Length) : input;
+        hint = Fit(hint, Math.Max(0, cells - promptWidth - 2));
         int hintWidth = Width(hint);
-        int editCells = cells - 2 - (hintWidth > 0 ? hintWidth + 1 : 0);
+        int editCells = cells - promptWidth - (hintWidth > 0 ? hintWidth + 1 : 0);
         int start = 0;
-        while (start < caret && Width(input.Substring(start, caret - start)) >= editCells)
+        while (start < caret && Width(shown.Substring(start, caret - start)) >= editCells)
             start++;
-        string visible = Fit(input.Substring(start), editCells);
-        DrawRow(inputRow, "> " + visible, cells);
+        string visible = Fit(shown.Substring(start), editCells);
+        DrawRow(inputRow, prompt + visible, cells);
         Console.ForegroundColor = ConsoleColor.DarkGray;
-        if (input.Length == 0 && !stopping && !configOpen)
+        if (input.Length == 0 && !stopping && !configOpen && !passwordEditing)
         {
             Console.SetCursorPosition(2, inputRow);
             const string startupHint = "输入命令，或用「：」广播聊天   /config 配置";
@@ -534,8 +675,8 @@ public sealed class EastStarDedicatedTui
         }
         DrawRow(top + height - 1, FormatStatusRow(cells), cells);
         Console.ResetColor();
-        Console.SetCursorPosition(2 + Width(input.Substring(start, caret - start)), inputRow);
-        Console.CursorVisible = !configOpen;
+        Console.SetCursorPosition(promptWidth + Width(shown.Substring(start, caret - start)), inputRow);
+        Console.CursorVisible = !configOpen || passwordEditing;
     }
 
     private string FormatStatusRow(int cells)

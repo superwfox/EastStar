@@ -335,6 +335,26 @@ static std::string EastStarBoot()
 	return eastStarBootId;
 }
 
+std::string EastStarDedicatedPassword(std::string_view legacy);
+
+std::future<long> SyncEastStarDedicatedPassword(std::string password)
+{
+	if (!EastStarGameServer() || !*g_pMasterServerManager->m_sOwnServerId)
+		return {};
+	std::string boot = EastStarBoot();
+	std::string base = Cvar_ns_masterserver_hostname->GetString();
+	return std::async(std::launch::async, [base = std::move(base), boot = std::move(boot), password = std::move(password)] {
+		rapidjson::StringBuffer body;
+		rapidjson::Writer<rapidjson::StringBuffer> writer(body);
+		writer.StartObject();
+		writer.Key("password");
+		writer.String(password.data(), static_cast<rapidjson::SizeType>(password.size()));
+		writer.EndObject();
+		const std::string json(body.GetString(), body.GetSize());
+		return EastStarRequest(base + "/server/password", "POST", boot, {}, nullptr, 2500L, &json).status;
+	});
+}
+
 #include "eaststar-anticheat.inl"
 
 ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target, string reasonHex, string warnedMatch", "", ScriptContext::SERVER)

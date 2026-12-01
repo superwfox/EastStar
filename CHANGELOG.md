@@ -5,6 +5,8 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Changed
+- 官网与游戏列表采用主服审核后的名称和简介，QQ 群附在游戏简介末尾。官网状态页默认展示在线服，可切换到娱乐服、正式服或离线服。服务器地址只在维护者登录时返回。
+- 专用服 TUI 增加密码开关与 `/password`。密码输入时遮掩，按 Windows 用户加密保存，并同步到当前登记。
 - Cloudflare 发布目标改为 Workers。服务端模块与官网公开静态文件分别构建，API 按原有路径进入 Worker，发布前检查 D1 绑定、Worker Secrets 和 Wrangler 打包结果。
 - 官网首页更新轮播擦写、切页动画、安装指引和社区入口；撤回开服申请后永久删除申请记录。
 - 官网新增举报和封禁列表。管理员可处理单条举报、搜索玩家、封禁和解封；封禁拦截后续加入认证服的请求。

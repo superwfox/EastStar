@@ -1,7 +1,9 @@
 import { resolve4 } from 'node:dns/promises';
 import { isPublicIPv4 } from './registry.mjs';
 import { ApiError, encoder, fail, hash, hex, json, noStore, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
-import { createWebsite, registeredServer, registeredServerKey, serverUploadsMatchData } from './website.mjs';
+import {
+  createWebsite, displayServerDescription, displayServerName, registeredServer, registeredServerKey, serverNameMaxBytes, serverUploadsMatchData
+} from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
 import { confirmServerProbe, handleProbeRunner } from './server-probes.mjs';
@@ -113,6 +115,11 @@ export function createMaster(registry, starterData) {
     return { id, boot, key, entry };
   }
 
+  async function passwordHash(server, value) {
+    const password = field(value, 128);
+    return password ? await hash(`${server.key}:${password}`) : '';
+  }
+
   async function register(request, db, server, params) {
     const { entry } = server;
     const addresses = isPublicIPv4(entry.host) ? [entry.host] : await resolve4(entry.host);
@@ -129,9 +136,11 @@ export function createMaster(registry, starterData) {
     const maximum = Number(params.get('maxPlayers'));
     if (!Number.isInteger(maximum) || maximum < 1 || maximum > 255) fail(400, 'BAD_REQUEST', 'Invalid player limit');
 
-    const values = [addresses[0], entry.port, field(params.get('name') ?? '', 63), field(params.get('description') ?? '', 1024),
+    const name = entry.type ? displayServerName(entry.name) : field(params.get('name') ?? '', serverNameMaxBytes);
+    const description = entry.type ? displayServerDescription(entry.description) : field(params.get('description') ?? '', 1024);
+    const values = [addresses[0], entry.port, name, description,
       field(params.get('map') ?? '', 31), field(params.get('playlist') ?? '', 31), maximum,
-      params.get('password') ? await hash(`${server.key}:${field(params.get('password'), 128)}`) : '', mods, now()];
+      await passwordHash(server, params.get('password') ?? ''), mods, now()];
     const [, result] = await db.batch([
       query(db, 'INSERT OR IGNORE INTO server_boots (server_id, boot_id) VALUES (?, ?)', server.id, server.boot),
       query(db, `INSERT INTO server_runs (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players,
@@ -260,15 +269,20 @@ export function createMaster(registry, starterData) {
     const db = env.DB;
     try {
       if (path === '/client/servers' && request.method === 'GET') {
-        const { results } = await db.prepare(`SELECT run.*, application.status AS application_status
+        const { results } = await db.prepare(`SELECT run.*, application.status AS application_status,
+          application.name AS approved_name, application.description AS approved_description, application.qq AS approved_qq
           FROM server_runs AS run LEFT JOIN server_applications AS application ON application.id = run.server_id
-          WHERE run.stopped_at IS NULL ORDER BY run.name`).all();
-        const list = results.filter(server => catalog.has(server.server_id) || server.application_status === 'approved').map(server => ({
-          id: server.server_id, name: server.name,
-          description: `${server.description}\n最近登记 ${new Date(server.started_at * 1000).toISOString()}`, map: server.map, playlist: server.playlist,
-          region: '', playerCount: 0, maxPlayers: server.max_players, hasPassword: Boolean(server.password_hash),
-          modInfo: JSON.parse(server.mods), lastRegisteredAt: server.started_at
-        }));
+          WHERE run.stopped_at IS NULL ORDER BY COALESCE(application.name, run.name)`).all();
+        const list = results.filter(server => catalog.has(server.server_id) || server.application_status === 'approved').map(server => {
+          const managed = !catalog.has(server.server_id);
+          return {
+            id: server.server_id, name: displayServerName(managed ? server.approved_name : server.name),
+            description: displayServerDescription(managed ? server.approved_description : server.description,
+              managed ? server.approved_qq : ''), map: server.map, playlist: server.playlist,
+            region: '', playerCount: 0, maxPlayers: server.max_players, hasPassword: Boolean(server.password_hash),
+            modInfo: JSON.parse(server.mods), lastRegisteredAt: server.started_at
+          };
+        });
         return Response.json(list, { headers: { 'Cache-Control': 'public, max-age=15' } });
       }
       if (path === '/client/mainmenupromos' && request.method === 'GET') return json({});
@@ -313,6 +327,15 @@ export function createMaster(registry, starterData) {
         }
         const server = await serverAuth(request, env, db);
         if (path === '/server/add_server' && request.method === 'POST') return await register(request, db, server, params);
+        if (path === '/server/password' && request.method === 'POST') {
+          const bytes = await readBody(request, 1024);
+          const body = await new Response(bytes).json().catch(() => null);
+          const digest = await passwordHash(server, body?.password);
+          const result = await query(db, 'UPDATE server_runs SET password_hash = ? WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL',
+            digest, server.id, server.boot).run();
+          if (!result.meta.changes) fail(409, 'UNAUTHORIZED_GAMESERVER', 'This server run is no longer current');
+          return json({ success: true });
+        }
         if (path === '/server/remove_server' && request.method === 'DELETE') {
           await query(db, 'UPDATE server_runs SET stopped_at = ? WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', now(), server.id, server.boot).run();
           return json({ success: true });

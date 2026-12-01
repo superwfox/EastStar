@@ -487,6 +487,19 @@ index ea2f78a..7619be4 100644
  
  	// Check if we're already running an InternalAddServer() call in the background.
  	// If so, grab the result if it's ready.
+@@ -1381,9 +1571,11 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
+ 	std::string hostname = Cvar_ns_masterserver_hostname->GetString();
+ 
+ 	spdlog::info("Attempting to register the local server to the master server.");
++	const bool eastStar = EastStarGameServer();
++	const std::string password = eastStar ? EastStarDedicatedPassword(threadedPresence.m_Password) : threadedPresence.m_Password;
+ 
+ 	addServerFuture = std::async(
+ 		std::launch::async,
+-		[threadedPresence, modInfo, hostname, eastStar = EastStarGameServer(), boot = EastStarBoot()]
++		[threadedPresence, modInfo, hostname, eastStar, boot = EastStarBoot(), password]
+ 		{
+ 			CURL* curl = curl_easy_init();
 @@ -1419,7 +1609,7 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
  			EastStarHeaders eastStarHeaders;
  			if (eastStar && (!hostname.starts_with("https://") || !eastStarHeaders.Server(curl, boot)))
@@ -496,6 +509,15 @@ index ea2f78a..7619be4 100644
  				return ReturnCleanup(MasterServerReportPresenceResult::Failed);
  
  			curl_mime_data(part, modInfo.c_str(), modInfo.size());
+@@ -1440,7 +1632,7 @@ void MasterServerPresenceReporter::InternalAddServer(const ServerPresence* pServ
+ 				char* descEscaped = curl_easy_escape(curl, threadedPresence.m_sServerDesc.c_str(), 0);
+ 				char* mapEscaped = curl_easy_escape(curl, threadedPresence.m_MapName, 0);
+ 				char* playlistEscaped = curl_easy_escape(curl, threadedPresence.m_PlaylistName, 0);
+-				char* passwordEscaped = curl_easy_escape(curl, threadedPresence.m_Password, 0);
++				char* passwordEscaped = curl_easy_escape(curl, password.c_str(), 0);
+ 
+ 				curl_easy_setopt(
+ 					curl,
 diff --git a/launcher/primedev/masterserver/masterserver.h b/launcher/primedev/masterserver/masterserver.h
 index 5ee6390..6b935cb 100644
 --- a/launcher/primedev/masterserver/masterserver.h

@@ -3,7 +3,7 @@ $tokenPath = Join-Path $PSScriptRoot 'token.json'
 $launcher = Join-Path $PSScriptRoot 'NorthstarLauncher.exe'
 $tuiSource = Join-Path $PSScriptRoot 'EastStarDedicatedServerStart.cs'
 if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'NorthstarLauncher.exe is missing.' }
-Add-Type -TypeDefinition (Get-Content -LiteralPath $tuiSource -Raw -Encoding utf8)
+Add-Type -TypeDefinition (Get-Content -LiteralPath $tuiSource -Raw -Encoding utf8) -ReferencedAssemblies System.dll,System.Core.dll,System.Security.dll
 
 function Get-LaunchLock([string]$Name) {
     $mutex = [Threading.Mutex]::new($false, "Local\EastStarDedicated-$Name")

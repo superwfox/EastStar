@@ -1,6 +1,6 @@
 import { isRegistryHost, isServerId } from './registry.mjs';
-import { ApiError, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
-import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount } from './web-auth.mjs';
+import { ApiError, encoder, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
+import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount, webSession } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
 import { publicServerProbe } from './server-probes.mjs';
 import {
@@ -8,6 +8,7 @@ import {
 } from './match-services.mjs';
 
 const siteApi = '/api/site/';
+export const serverNameMaxBytes = 63;
 
 export function serverUploadsMatchData(server) {
   return !server.type || server.type === 'formal';
@@ -15,7 +16,7 @@ export function serverUploadsMatchData(server) {
 
 export async function registeredServer(db, catalog, id) {
   if (!isServerId(id)) return null;
-  return catalog.get(id) ?? await query(db, `SELECT id, host, port, type FROM server_applications
+  return catalog.get(id) ?? await query(db, `SELECT id, host, port, type, name, description, qq FROM server_applications
     WHERE id = ? AND status = 'approved'`, id).first();
 }
 
@@ -37,6 +38,28 @@ function publicApplication(row) {
   };
 }
 
+function fitUtf8(value, maximum) {
+  if (encoder.encode(value).byteLength <= maximum) return value;
+  let bytes = 0;
+  let end = 0;
+  for (const character of value) {
+    bytes += encoder.encode(character).byteLength;
+    if (bytes > maximum) break;
+    end += character.length;
+  }
+  return value.slice(0, end);
+}
+
+export function displayServerName(value) {
+  return fitUtf8(value ?? '', serverNameMaxBytes).trim() || 'EastStar 专用服';
+}
+
+export function displayServerDescription(description, qq) {
+  const group = qq ? `QQ 群：${qq}` : '';
+  const room = group ? 1024 - encoder.encode(group).byteLength - 1 : 1024;
+  return [fitUtf8(description ?? '', room), group].filter(Boolean).join('\n');
+}
+
 function boundedText(value, name, minimum, maximum, multiline = false) {
   if (typeof value !== 'string') fail(400, name);
   const cleaned = value.replace(/\r\n/g, '\n').trim();
@@ -51,7 +74,8 @@ function serverDetails(body) {
   const host = typeof body.host === 'string' ? body.host.trim().toLowerCase() : '';
   if (!isRegistryHost(host)) fail(400, 'host');
   if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) fail(400, 'port');
-  const name = boundedText(body.name, 'name', 2, 48);
+  const name = boundedText(body.name, 'name', 2, serverNameMaxBytes);
+  if (encoder.encode(name).byteLength > serverNameMaxBytes) fail(400, 'name');
   const description = boundedText(body.description ?? '', 'description', 0, 300, true);
   let qq = boundedText(body.qq ?? '', 'qq', 0, 160);
   if (qq && !/^[1-9]\d{4,11}$/.test(qq)) {
@@ -60,6 +84,8 @@ function serverDetails(body) {
         !/^\/(?:q\/[a-z\d_-]+\/?|cgi-bin\/qm\/qr)$/i.test(invite.pathname)) fail(400, 'qq');
     qq = invite.href;
   }
+  if (encoder.encode([description, qq ? `QQ 群：${qq}` : ''].filter(Boolean).join('\n')).byteLength > 1024)
+    fail(400, 'description');
   return { type: body.type, host, port: body.port, name, description, qq };
 }
 
@@ -77,10 +103,10 @@ function revisionOf(body) {
   return body.revision;
 }
 
-async function listCertified(db, catalog) {
+async function listCertified(db, catalog, showAddress) {
   const timestamp = now();
   const [applications, runs] = await db.batch([
-    db.prepare("SELECT id, host, port, name, description, qq, type FROM server_applications WHERE status = 'approved'"),
+    db.prepare("SELECT id, host, port, name, description, qq, type, updated_at FROM server_applications WHERE status = 'approved'"),
     query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at,
       probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at) AS probe_at,
       probe.confirmed_at AS probe_confirmed,
@@ -98,12 +124,16 @@ async function listCertified(db, catalog) {
   const published = [...catalog.values(), ...applications.results.filter((row) => !catalog.has(row.id))];
   return published.map((row) => {
     const run = runtime.get(row.id);
+    const probe = publicServerProbe(run, timestamp);
+    const registered = Boolean(run && run.stopped_at == null);
     return {
-      id: row.id, host: row.host, port: row.port, status: 'approved', type: row.type ?? 'legacy',
-      name: row.name || run?.name || row.host, description: row.type ? row.description : run?.description ?? '',
-      qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: run?.stopped_at == null ? run?.map : undefined,
-      runtime: run ? (run.stopped_at == null ? 'registered' : 'stopped') : 'unregistered', lastRegisteredAt: run?.started_at,
-      ...publicServerProbe(run, timestamp)
+      id: row.id, ...(showAddress ? { host: row.host, port: row.port } : {}), status: 'approved', type: row.type ?? 'legacy',
+      name: displayServerName(row.name || run?.name), description: row.type ? row.description : run?.description ?? '',
+      qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: registered ? run.map : undefined,
+      runtime: registered ? 'registered' : run ? 'stopped' : 'unregistered', lastRegisteredAt: run?.started_at,
+      online: registered && probe.reachability !== 'no_response',
+      updatedAt: Math.max(row.updated_at ?? 0, run?.started_at ?? 0, run?.stopped_at ?? 0, probe.lastProbedAt ?? 0) || null,
+      ...probe
     };
   }).sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -182,10 +212,14 @@ export function createWebsite(catalog) {
       if (method !== 'GET' && (url.origin !== env.EASTSTAR_SITE_ORIGIN || request.headers.get('Origin') !== url.origin)) {
         fail(403, 'forbidden');
       }
-      if (path === 'session' && method === 'GET') return await webAccount(request, env, url);
+      if (path === 'session' && method === 'GET') return await webAccount(request, env, url, serverNameMaxBytes);
       if (path === 'auth/github' && method === 'GET') return await startWebLogin(env, url);
       if (path === 'auth/callback' && method === 'GET') return await completeWebLogin(request, env, url);
-      if (path === 'servers' && method === 'GET') return json({ servers: await listCertified(db, catalog) });
+      if (path === 'servers' && method === 'GET') {
+        const session = await webSession(request, env);
+        const canViewAddresses = session?.canReview === true;
+        return json({ servers: await listCertified(db, catalog, canViewAddresses), canViewAddresses });
+      }
       if (path === 'reports' && method === 'GET') return await readReportSnapshot(request, db, url.searchParams);
       if (path === 'logout' && method === 'POST') return await endWebSession(request, env);
 

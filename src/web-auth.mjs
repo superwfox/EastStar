@@ -193,7 +193,7 @@ export async function requireWebSession(request, env, reviewer = false) {
   return user;
 }
 
-export async function webAccount(request, env, url) {
+export async function webAccount(request, env, url, serverNameMaxBytes) {
   const user = await webSession(request, env);
-  return json({ user: user && { login: user.login, canReview: user.canReview }, loginAvailable: oauthAvailable(env, url) });
+  return json({ user: user && { login: user.login, canReview: user.canReview }, loginAvailable: oauthAvailable(env, url), serverNameMaxBytes });
 }

@@ -41,7 +41,8 @@ test('scheduled probes require authorization and publish a confirmed game-port r
   const boot = '2'.repeat(32);
   const key = 'a'.repeat(64);
   const token = 'b'.repeat(64);
-  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key }), EASTSTAR_PROBE_TOKEN: token };
+  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key }), EASTSTAR_PROBE_TOKEN: token,
+    EASTSTAR_SITE_ORIGIN: 'https://eaststar.example', EASTSTAR_REVIEWER_GITHUB_IDS: '42' };
   const catalog = validateRegistry([{ id, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]);
   const handle = createMaster(catalog, '');
   const request = (path, options) => handle(new Request('https://eaststar.example' + path, options), env, {});
@@ -55,7 +56,24 @@ test('scheduled probes require authorization and publish a confirmed game-port r
     VALUES (?, ?, 1, '1.1.1.1', 37015, 'Test server', '', '', '', 8, '', '{"Mods":[]}', ?)`).run(id, boot, now());
   assert.equal((await request('/server/status-probe/jobs', { method: 'POST' })).status, 403);
   assert.deepEqual(await jobs(), { jobs: [] });
-  assert.equal((await state()).reachability, 'unknown');
+  const unprobed = await state();
+  assert.equal(unprobed.reachability, 'unknown');
+  assert.equal(unprobed.online, true);
+  assert.equal(Object.hasOwn(unprobed, 'host'), false);
+  assert.equal(Object.hasOwn(unprobed, 'port'), false);
+  const sessions = db.sqlite.prepare('INSERT INTO site_sessions VALUES (?, ?, ?, ?)');
+  const reviewer = 'd'.repeat(64);
+  const viewer = 'e'.repeat(64);
+  sessions.run(await hash(reviewer), '42', 'reviewer', now() + 60);
+  sessions.run(await hash(viewer), '43', 'viewer', now() + 60);
+  const signedInList = account => request('/api/site/servers', { headers: { Cookie: `__Host-eaststar_web=${account}` } });
+  const viewerList = await signedInList(viewer).then(r => r.json());
+  assert.deepEqual(viewerList, { servers: [unprobed], canViewAddresses: false });
+  const privateResponse = await signedInList(reviewer);
+  assert.equal(privateResponse.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await privateResponse.json(), {
+    servers: [{ ...unprobed, host: '1.1.1.1', port: 37015 }], canViewAddresses: true
+  });
   await scheduleServerProbes({ scheduledTime: Date.now() }, env);
   const { jobs: scheduled } = await jobs();
   assert.equal(scheduled.length, 1);
@@ -80,7 +98,9 @@ test('scheduled probes require authorization and publish a confirmed game-port r
   await request('/server/status-probe/sent', { method: 'POST', headers: runner,
     body: JSON.stringify({ challenges: [later.challenge] }) });
   db.sqlite.prepare('UPDATE server_status_probes SET expires_at = ? WHERE challenge = ?').run(now() - 1, later.challenge);
-  assert.equal((await state()).reachability, 'no_response');
+  const unreachable = await state();
+  assert.equal(unreachable.reachability, 'no_response');
+  assert.equal(unreachable.online, false);
 });
 
 test('anti-cheat seals authenticated bans and does not replay them after manual unban', async t => {
@@ -175,9 +195,18 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await req('/client/servers').then(r => r.json())).length, 2);
   assert.equal((await req(`/client/auth_with_self?id=${uid}&playerToken=${playerToken}`, { method: 'POST' }).then(r => r.json())).id, uid);
 
-  const join = id => req(`/client/auth_with_server?id=${uid}&playerToken=${playerToken}&server=${id}`, { method: 'POST' });
-  const token = (await join(A).then(r => r.json())).authToken;
+  const join = (id, password = '') => req('/client/auth_with_server?' +
+    new URLSearchParams({ id: uid, playerToken, server: id, password }), { method: 'POST' });
+  const setPassword = (password, boot = bootA) => req('/server/password', {
+    method: 'POST', headers: serverHeaders(A, boot), body: JSON.stringify({ password })
+  });
+  assert.equal((await setPassword('测试密码')).status, 200);
+  assert.equal((await join(A)).status, 403);
+  assert.equal((await req('/client/servers').then(r => r.json())).find(server => server.id === A).hasPassword, true);
+  const token = (await join(A, '测试密码').then(r => r.json())).authToken;
   assert.equal(token.length, 31);
+  assert.equal((await setPassword('')).status, 200);
+  assert.equal((await req('/client/servers').then(r => r.json())).find(server => server.id === A).hasPassword, false);
   assert.equal((await req(`/server/connect?token=${token}`, { headers: serverHeaders(B, bootB) })).status, 409);
   const data = new Uint8Array(await req(`/server/connect?token=${token}`, { headers: serverHeaders(A, bootA) }).then(r => r.arrayBuffer()));
   assert.equal(data.length, 56306);
@@ -237,6 +266,7 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await register(A, bootA, 37015)).status, 409);
   assert.equal((await register(A, 'd'.repeat(32), 37015)).status, 200);
   assert.equal((await register(A, bootA, 37015)).status, 409);
+  assert.equal((await setPassword('stale boot')).status, 409);
 });
 
 test('registry rejects duplicate endpoints and private IPv4 addresses', () => {
@@ -302,7 +332,8 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
   const loggedIn = await callback('test-accepted');
   assert.equal(loggedIn.headers.get('location'), '/#host');
   const session = await request('/api/site/session', { headers: { Cookie: cookie(loggedIn, '__Host-eaststar_web') } });
-  assert.deepEqual(await session.json(), { user: { login: 'pilot', canReview: true }, loginAvailable: true });
+  const expectedSession = { user: { login: 'pilot', canReview: true }, loginAvailable: true, serverNameMaxBytes: 63 };
+  assert.deepEqual(await session.json(), expectedSession);
   const rejected = await callback('test-rejected');
   assert.equal(rejected.headers.get('location'), '/?login=oauth_credentials#host');
   assert.equal(cookie(rejected, '__Host-eaststar_web'), undefined);
@@ -310,7 +341,7 @@ test('GitHub OAuth exchanges a bearer token, establishes a session and reports r
   const fallback = await callback('test-fallback');
   assert.equal(fallback.headers.get('location'), '/#host');
   const fallbackSession = await request('/api/site/session', { headers: { Cookie: cookie(fallback, '__Host-eaststar_web') } });
-  assert.deepEqual(await fallbackSession.json(), { user: { login: 'pilot', canReview: true }, loginAvailable: true });
+  assert.deepEqual(await fallbackSession.json(), expectedSession);
 
   const profileFailed = await callback('test-profile-failed');
   assert.equal(profileFailed.headers.get('location'), '/?login=oauth_profile&github_status=403%2F404#host');
@@ -401,6 +432,13 @@ test('registry issues close after review or permanent application withdrawal', a
   assert.equal((await request('review', reviewer)).status, 200);
   await flush();
   assert.equal(requests.length, 3);
+
+  const edit = name => request(`applications/${application.id}`, applicant, 'PATCH', { ...details, name, revision: 2 });
+  const maximum = '泰'.repeat(21);
+  assert.equal((await edit(maximum + 'a')).status, 400);
+  const edited = await edit(maximum);
+  assert.equal(edited.status, 200);
+  assert.equal((await edited.json()).application.name, maximum);
 
   const withdrawable = await request('applications', applicant, 'POST', { ...details, port: 37012 });
   assert.equal(withdrawable.status, 201);

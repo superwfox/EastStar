@@ -2,10 +2,14 @@
 #include "squirrel/squirrel.h"
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
+#include <future>
 #include <limits>
 #include <mutex>
 #include <string_view>
+
+std::future<long> SyncEastStarDedicatedPassword(std::string password);
 
 namespace
 {
@@ -19,6 +23,10 @@ NET_SendToType originalTuiSendTo = nullptr;
 bool tuiRestartArmed = false;
 bool tuiRestartReadySent = false;
 double tuiRestartNotBefore = 0;
+std::future<long> tuiPasswordSync;
+bool tuiPasswordDirty = false;
+bool tuiPasswordWaiting = false;
+double tuiPasswordRetryAt = 0;
 
 void WriteTuiRecord(std::string_view payload)
 {
@@ -31,6 +39,58 @@ void WriteTuiRecord(std::string_view payload)
 bool DedicatedTuiEnabled()
 {
 	return CommandLine()->CheckParm("-eaststar-tui") != nullptr;
+}
+
+std::string& TuiPasswordSetting()
+{
+	static std::string setting = [] {
+		const char* value = std::getenv("EASTSTAR_TUI_PASSWORD");
+		return std::string(value ? value : "legacy");
+	}();
+	return setting;
+}
+
+std::string ResolveTuiPassword(std::string_view legacy)
+{
+	const std::string& setting = TuiPasswordSetting();
+	if (setting == "legacy")
+		return std::string(legacy);
+	if (setting == "off")
+		return {};
+	constexpr std::string_view digits = "0123456789abcdef";
+	std::string password;
+	for (size_t i = 0; i + 1 < setting.size(); i += 2)
+		password.push_back(static_cast<char>(digits.find(setting[i]) * 16 + digits.find(setting[i + 1])));
+	return password;
+}
+
+void UpdateTuiPassword(double now, const ServerPresence* presence)
+{
+	if (tuiPasswordSync.valid())
+	{
+		if (tuiPasswordSync.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+			return;
+		long status = 0;
+		try { status = tuiPasswordSync.get(); }
+		catch (const std::exception&) { }
+		if (status != 200)
+		{
+			if (!tuiPasswordWaiting)
+				WriteTuiRecord("password_wait");
+			tuiPasswordWaiting = true;
+			tuiPasswordRetryAt = now + 5;
+			tuiPasswordDirty = true;
+		}
+		else if (!tuiPasswordDirty)
+			WriteTuiRecord("password_synced");
+	}
+	if (tuiPasswordDirty && presence && now >= tuiPasswordRetryAt)
+	{
+		try { tuiPasswordSync = SyncEastStarDedicatedPassword(ResolveTuiPassword(presence->m_Password)); }
+		catch (const std::system_error&) { tuiPasswordRetryAt = now + 5; }
+		if (tuiPasswordSync.valid())
+			tuiPasswordDirty = false;
+	}
 }
 
 int32_t __fastcall CountTuiUplink(
@@ -89,6 +149,18 @@ void DispatchTuiInput(bool active)
 				tuiRestartArmed = tuiRestartReadySent = false;
 				tuiRestartNotBefore = 0;
 			}
+			else if (command.starts_with("password\t"))
+			{
+				const auto setting = command.substr(9);
+				if (setting == "off" || setting == "legacy" || (!setting.empty() && setting.size() <= 256 &&
+					setting.size() % 2 == 0 && setting.find_first_not_of("0123456789abcdef") == std::string_view::npos))
+				{
+					TuiPasswordSetting() = setting;
+					tuiPasswordDirty = true;
+					tuiPasswordWaiting = false;
+					tuiPasswordRetryAt = 0;
+				}
+			}
 		}
 		else if (line.starts_with(chatPrefix))
 		{
@@ -136,6 +208,7 @@ void UpdateDedicatedTui(double now)
 	const auto* presence = g_pServerPresence->GetActivePresence();
 	const bool active = presence && *g_pServerState == server_state_t::ss_active;
 	DispatchTuiInput(active);
+	UpdateTuiPassword(now, active ? presence : nullptr);
 	if (!active)
 	{
 		if (lastSample != 0)
@@ -160,6 +233,8 @@ void UpdateDedicatedTui(double now)
 		lastBytes = bytes;
 		lastMap = presence->m_MapName;
 		PrintTuiCommands();
+		WriteTuiRecord(fmt::format("password_state\t{}\t{}", ResolveTuiPassword(presence->m_Password).empty() ? 0 : 1,
+			*presence->m_Password ? 1 : 0));
 		return;
 	}
 	const double elapsed = now - lastSample;
@@ -196,6 +271,11 @@ void UpdateDedicatedTui(double now)
 	lastTick = tick;
 	lastBytes = bytes;
 }
+}
+
+std::string EastStarDedicatedPassword(std::string_view legacy)
+{
+	return IsDedicatedServer() && DedicatedTuiEnabled() ? ResolveTuiPassword(legacy) : std::string(legacy);
 }
 
 ADD_SQFUNC("void", NSEastStarTuiMatchClock, "float elapsed, float duration", "", ScriptContext::SERVER)

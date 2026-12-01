@@ -67,6 +67,8 @@ Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 
 
 玩家从「我要开服」登录、提交申请并管理自己的服务器。审核通过后，服主可查看 `ID:端口:Key` 开服码。正式服可写入共享对局数据，娱乐服只确认离服结算顺序。官网生产构建从空的旧清单开始，测试服通过官网申请并领取新开服码。
 
+在「我的服务器」编辑名称、简介和 QQ 群，保存后同步到官网和游戏服务器列表。名称计数器按专用服登记的 UTF-8 字节上限显示。填写的 QQ 群会附在游戏简介末尾。专用服控制台用 `/password` 设置并启用密码，或在 `/config` 中开关。密码由当前 Windows 用户加密保存在本机，同步到主服后即可生效。
+
 ### 私有登记仓通知
 
 在生产 Worker 添加 Secret `EASTSTAR_REGISTRY_ISSUES_TOKEN`。使用仅授权私有仓库 `superwfox/EastStar-Registry` 的 GitHub fine-grained personal access token，仓库权限为 **Issues → Read and write**。新申请会在私有仓创建并分派一条 Issue，内容只有随机申请编号和官网审核入口。审核通过、驳回或撤回时关闭 Issue。申请者登录官网查看自己的进度。
@@ -75,7 +77,7 @@ Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 
 
 ### 服务器状态与 QQBot
 
-`GET https://eaststar.top/api/site/servers` 是公开 HTTPS JSON 接口，返回 `{ "servers": [...] }`。`runtime` 是登记状态；`reachability` 是游戏 UDP 探测结果，取值为 `unknown`（暂无结果）、`reachable`（已确认可达）、`no_response`（发出探测但没有回执）或 `stale`（上次结果已过期）。`lastProbedAt` 和 `lastReachableAt` 是 Unix 秒数，暂无记录时返回 `null`。
+`GET https://eaststar.top/api/site/servers` 返回服务器状态。只有用 GitHub 登录的维护者能在此接口和状态页看到主机名或 IP 与端口。`runtime` 是登记状态。`reachability` 可为 `unknown`（暂无结果）、`reachable`（已确认可达）、`no_response`（发出探测但没有回执）或 `stale`（上次结果已过期）。`online` 表示专用服仍在登记且近期探测未判为不可达。`lastProbedAt` 和 `lastReachableAt` 为 Unix 秒数，暂无记录时为 `null`。
 
 Worker Cron 按 UTC+8 在 08:00–次日 01:00 前每 5 分钟开一个探测窗口，其余时间每 30 分钟开一个。联网的 Windows 或其他 Node.js 24 电脑可运行 `node scripts/probe-game-servers.mjs`，通过 HTTPS 领取任务，再向认证专用服登记的公网游戏端口发送签名 UDP 包。新版专用服收到后向 Worker 回执。探测电脑关机或睡眠后，最后一次结果会过期。
 
