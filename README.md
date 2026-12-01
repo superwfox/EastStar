@@ -69,42 +69,6 @@ Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 
 
 在「我的服务器」编辑名称、简介和 QQ 群，保存后同步到官网和游戏服务器列表。名称计数器按专用服登记的 UTF-8 字节上限显示。填写的 QQ 群会附在游戏简介末尾。专用服控制台用 `/password` 设置并启用密码，或在 `/config` 中开关。密码由当前 Windows 用户加密保存在本机，同步到主服后即可生效。
 
-### 私有登记仓通知
-
-在生产 Worker 添加 Secret `EASTSTAR_REGISTRY_ISSUES_TOKEN`。使用仅授权私有仓库 `superwfox/EastStar-Registry` 的 GitHub fine-grained personal access token，仓库权限为 **Issues → Read and write**。新申请会在私有仓创建并分派一条 Issue，内容只有随机申请编号和官网审核入口。审核通过、驳回或撤回时关闭 Issue。申请者登录官网查看自己的进度。
-
-迁移 `0003_registry_issues.sql` 启用通知队列，只登记迁移后新增的申请。GitHub 请求失败时会保留待处理任务，维护者再次打开官网审核列表时可重试。若 Token 属于 `superwfox`，在 GitHub 通知设置启用 **Include your own updates**，并在登记仓 **Watch** 设置订阅 Issues。
-
-### 服务器状态与 QQBot
-
-`GET https://eaststar.top/api/site/servers` 返回服务器状态。只有用 GitHub 登录的维护者能在此接口和状态页看到主机名或 IP 与端口。`runtime` 是登记状态。`reachability` 可为 `unknown`（暂无结果）、`reachable`（已确认可达）、`no_response`（该轮未收到有效回执）或 `stale`（上次结果已过期）。连续三轮无有效回执时，`online` 变为 `false`，收到有效回执后恢复。专用服正常关服后直接标为离线。`lastProbedAt` 和 `lastReachableAt` 为 Unix 秒数，暂无记录时为 `null`。
-
-Worker Cron 按 UTC+8 在 08:00–次日 01:00 前每 5 分钟开一个探测窗口，其余时间每 30 分钟开一个。每轮对所有仍在登记的专用服生成探测任务。联网的 Windows 或其他 Node.js 24 电脑可运行 `node scripts/probe-game-servers.mjs`，通过 HTTPS 领取任务，再向认证专用服登记的公网游戏端口发送签名 UDP 包。新版专用服收到后向 Worker 回执。探测电脑关机或睡眠时，当轮任务也会按未收到回执处理。
-
-Worker 与探测电脑使用同一个 `EASTSTAR_PROBE_TOKEN`。值为 32 字节随机数的 64 位小写十六进制字符串，Worker 侧使用运行时 Secret，电脑侧使用环境变量。探测电脑需要出站 HTTPS 和 UDP。默认 Worker 地址是 `https://eaststar.top`，本地预览时可通过 `EASTSTAR_PROBE_ORIGIN` 指定。
-
-### Worker 本地运行与发布
-
-在 `EastStar` 根目录构建后运行以下命令。`--local` 将迁移应用到 Wrangler 本地的 D1。省略 `EASTSTAR_WORKER_NAME` 和 `EASTSTAR_D1_ID` 时，构建会生成供本地使用的配置。
-
-```sh
-npm run build
-npx --yes wrangler@4 d1 migrations apply DB --local --config .wrangler/worker.jsonc
-npx --yes wrangler@4 dev --config .wrangler/worker.jsonc
-```
-
-生产发布读取 `EastStar` 和 `EastStar-Web` 的 `main`。在 GitHub `production` 环境配置 `EASTSTAR_WORKER_NAME`、现有 D1 的 `EASTSTAR_D1_ID`、`CLOUDFLARE_ACCOUNT_ID`，以及具备 Workers 和 D1 权限的 `CLOUDFLARE_API_TOKEN` Secret。工作流先执行语法检查、服务端测试、上游产物校验和 Wrangler dry-run，再核对 Worker 的必需 Secrets、应用 D1 迁移并发布。
-
-生产域名 `eaststar.top` 是 `eaststar-pilot` Worker 的自定义域名。LTS 打包使用 `https://eaststar.top` 作为主服地址。
-
-### API 防刷
-
-Cloudflare WAF 在边缘对这四组 API 路径合计按来源 IP 限速，每 10 秒 150 次，超出后拦截 10 秒。
-
-`/client/*`、`/server/*`、`/accounts/*` 和 `/api/site/*` 在鉴权前按来源地址限流。每个 Cloudflare 节点的基础额度为每分钟 600 次。服务器列表和举报列表每个接口每分钟 120 次。EA 登录和 GitHub OAuth 每种服务每个来源每分钟 30 次，每个节点每种服务合计每分钟 300 次。IPv6 按 `/64` 计数。触发 Worker 限流返回 `429` 和 `Retry-After: 60`。
-
-需要为自用脚本豁免 Worker 限流时，在 `eaststar-pilot` Worker 添加运行时 Secret `EASTSTAR_RATE_LIMIT_BYPASS_KEY`，值为 32 字节随机值对应的 64 位小写十六进制。调用时通过 HTTPS 发送 `X-EastStar-Rate-Limit-Key` 请求头。WAF、登录和接口权限照常检查，已有业务额度仍生效。
-
 ## 上游与许可证
 
 EastStar 基于 [Northstar](https://github.com/R2Northstar/Northstar)，初始玩家存档来自 [Atlas](https://github.com/R2Northstar/Atlas)。[Northstar 许可证](src/upstream/LICENSE-Northstar.txt) · [Atlas 许可证](src/upstream/LICENSE-Atlas.txt)
