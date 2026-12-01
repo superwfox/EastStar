@@ -1,23 +1,35 @@
 import { isPublicIPv4 } from './registry.mjs';
-import { fail, hex, json, now, query, randomHex, readBody, safeEqual, sign } from './runtime.mjs';
+import { fail, hex, json, now, query, readBody, safeEqual, sign } from './runtime.mjs';
 
 const claimWindow = 90;
 const replyWindow = 24;
 const batchSize = 32;
 const historySeconds = 2 * 86400;
+export const offlineProbeCount = 3;
 const tokenPattern = /^[a-f0-9]{64}$/;
 const challengePattern = /^[a-f0-9]{32}$/;
 
 export async function scheduleServerProbes(controller, env) {
-  if (!tokenPattern.test(env.EASTSTAR_PROBE_TOKEN ?? '')) return;
   const scheduledAt = Math.floor(controller.scheduledTime / 1000);
   await env.DB.batch([
     query(env.DB, `INSERT INTO server_probe_schedule (id, scheduled_at) VALUES (1, ?)
       ON CONFLICT(id) DO UPDATE SET scheduled_at = excluded.scheduled_at
       WHERE server_probe_schedule.scheduled_at < excluded.scheduled_at`, scheduledAt),
+    query(env.DB, `INSERT OR IGNORE INTO server_status_probes (challenge, server_id, boot_id, scheduled_at, expires_at)
+      SELECT lower(hex(randomblob(16))), run.server_id, run.boot_id, ?, ?
+      FROM server_runs AS run WHERE run.stopped_at IS NULL AND run.started_at <= ?
+        AND (SELECT scheduled_at FROM server_probe_schedule WHERE id = 1) = ?`,
+    scheduledAt, scheduledAt + claimWindow + replyWindow, scheduledAt, scheduledAt),
     query(env.DB, `DELETE FROM server_status_probes WHERE challenge IN (
-      SELECT challenge FROM server_status_probes WHERE scheduled_at < ? ORDER BY scheduled_at LIMIT 500
-    )`, scheduledAt - historySeconds)
+      SELECT old.challenge FROM server_status_probes AS old
+      LEFT JOIN server_runs AS run ON run.server_id = old.server_id AND run.boot_id = old.boot_id AND run.stopped_at IS NULL
+      WHERE old.scheduled_at < ? AND (run.server_id IS NULL OR old.scheduled_at < (
+        SELECT recent.scheduled_at FROM server_status_probes AS recent
+        WHERE recent.server_id = old.server_id AND recent.boot_id = old.boot_id
+          AND (recent.confirmed_at IS NOT NULL OR recent.expires_at <= ?)
+        ORDER BY recent.scheduled_at DESC LIMIT 1 OFFSET ?
+      )) ORDER BY old.scheduled_at LIMIT 500
+    )`, scheduledAt - historySeconds, scheduledAt, offlineProbeCount - 1)
   ]);
 }
 
@@ -50,17 +62,20 @@ export async function handleProbeRunner(request, env, path, catalog, serverKey) 
     WHERE id = 1 AND scheduled_at BETWEEN ? AND ?`, timestamp - claimWindow, timestamp).first();
   if (!schedule) return json({ jobs: [] });
   const { scheduled_at } = schedule;
-  const { results } = await query(db, `SELECT run.server_id AS id, run.boot_id AS boot, run.address, run.port, app.type
-    FROM server_runs AS run LEFT JOIN server_applications AS app ON app.id = run.server_id
-    WHERE run.stopped_at IS NULL AND (app.status = 'approved' OR run.server_id IN (SELECT value FROM json_each(?)))
-    AND NOT EXISTS (SELECT 1 FROM server_status_probes WHERE server_id = run.server_id AND scheduled_at = ?)
-    ORDER BY run.server_id LIMIT ?`, JSON.stringify([...catalog.keys()]), scheduled_at, batchSize).all();
+  const { results } = await query(db, `SELECT probe.challenge, run.server_id AS id, run.boot_id AS boot, run.address, run.port, app.type
+    FROM server_status_probes AS probe
+    JOIN server_runs AS run ON run.server_id = probe.server_id AND run.boot_id = probe.boot_id
+    LEFT JOIN server_applications AS app ON app.id = run.server_id
+    WHERE probe.scheduled_at = ? AND probe.claimed_at IS NULL AND probe.dispatched_at IS NULL
+      AND probe.confirmed_at IS NULL AND probe.expires_at > ? AND run.stopped_at IS NULL
+      AND (app.status = 'approved' OR run.server_id IN (SELECT value FROM json_each(?)))
+    ORDER BY run.server_id LIMIT ?`, scheduled_at, timestamp, JSON.stringify([...catalog.keys()]), batchSize).all();
   const expires = timestamp + replyWindow;
   const jobs = await Promise.all(results.map(async (target) => {
     if (!isPublicIPv4(target.address) || !Number.isInteger(target.port) || target.port < 1 || target.port > 65535) return null;
     const key = await serverKey(env, catalog.get(target.id) ?? target);
     if (!key) return null;
-    const challenge = randomHex(32);
+    const challenge = target.challenge;
     const payload = JSON.stringify({ type: 'status_probe', challenge, expires });
     const bootKey = hex(await sign(key, `boot:${target.boot}`)).slice(0, 32);
     const signature = hex(await sign(bootKey, payload));
@@ -68,11 +83,11 @@ export async function handleProbeRunner(request, env, path, catalog, serverKey) 
   }));
   const candidates = jobs.filter(Boolean);
   if (!candidates.length) return json({ jobs: [] });
-  const saved = await db.batch(candidates.map(job => query(db, `INSERT OR IGNORE INTO server_status_probes
-    (challenge, server_id, boot_id, scheduled_at, expires_at)
-    SELECT ?, server_id, boot_id, ?, ? FROM server_runs
-    WHERE server_id = ? AND boot_id = ? AND address = ? AND port = ? AND stopped_at IS NULL`,
-  job.challenge, scheduled_at, expires, job.id, job.boot, job.address, job.port)));
+  const saved = await db.batch(candidates.map(job => query(db, `UPDATE server_status_probes
+    SET claimed_at = ?, expires_at = ? WHERE challenge = ? AND claimed_at IS NULL AND dispatched_at IS NULL
+      AND confirmed_at IS NULL AND expires_at > ? AND EXISTS (
+        SELECT 1 FROM server_runs WHERE server_id = ? AND boot_id = ? AND address = ? AND port = ? AND stopped_at IS NULL
+      )`, timestamp, expires, job.challenge, timestamp, job.id, job.boot, job.address, job.port)));
   return json({
     jobs: candidates.flatMap(({ id, boot, ...job }, index) => saved[index].meta.changes ? [job] : [])
   });

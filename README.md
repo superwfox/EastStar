@@ -77,9 +77,9 @@ Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 
 
 ### 服务器状态与 QQBot
 
-`GET https://eaststar.top/api/site/servers` 返回服务器状态。只有用 GitHub 登录的维护者能在此接口和状态页看到主机名或 IP 与端口。`runtime` 是登记状态。`reachability` 可为 `unknown`（暂无结果）、`reachable`（已确认可达）、`no_response`（发出探测但没有回执）或 `stale`（上次结果已过期）。`online` 表示专用服仍在登记且近期探测未判为不可达。`lastProbedAt` 和 `lastReachableAt` 为 Unix 秒数，暂无记录时为 `null`。
+`GET https://eaststar.top/api/site/servers` 返回服务器状态。只有用 GitHub 登录的维护者能在此接口和状态页看到主机名或 IP 与端口。`runtime` 是登记状态。`reachability` 可为 `unknown`（暂无结果）、`reachable`（已确认可达）、`no_response`（该轮未收到有效回执）或 `stale`（上次结果已过期）。连续三轮无有效回执时，`online` 变为 `false`，收到有效回执后恢复。专用服正常关服后直接标为离线。`lastProbedAt` 和 `lastReachableAt` 为 Unix 秒数，暂无记录时为 `null`。
 
-Worker Cron 按 UTC+8 在 08:00–次日 01:00 前每 5 分钟开一个探测窗口，其余时间每 30 分钟开一个。联网的 Windows 或其他 Node.js 24 电脑可运行 `node scripts/probe-game-servers.mjs`，通过 HTTPS 领取任务，再向认证专用服登记的公网游戏端口发送签名 UDP 包。新版专用服收到后向 Worker 回执。探测电脑关机或睡眠后，最后一次结果会过期。
+Worker Cron 按 UTC+8 在 08:00–次日 01:00 前每 5 分钟开一个探测窗口，其余时间每 30 分钟开一个。每轮对所有仍在登记的专用服生成探测任务。联网的 Windows 或其他 Node.js 24 电脑可运行 `node scripts/probe-game-servers.mjs`，通过 HTTPS 领取任务，再向认证专用服登记的公网游戏端口发送签名 UDP 包。新版专用服收到后向 Worker 回执。探测电脑关机或睡眠时，当轮任务也会按未收到回执处理。
 
 Worker 与探测电脑使用同一个 `EASTSTAR_PROBE_TOKEN`。值为 32 字节随机数的 64 位小写十六进制字符串，Worker 侧使用运行时 Secret，电脑侧使用环境变量。探测电脑需要出站 HTTPS 和 UDP。默认 Worker 地址是 `https://eaststar.top`，本地预览时可通过 `EASTSTAR_PROBE_ORIGIN` 指定。
 

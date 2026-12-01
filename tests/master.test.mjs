@@ -34,7 +34,10 @@ function isolatedDatabase({ before } = {}) {
   } };
 }
 
-test('scheduled probes require authorization and publish a confirmed game-port result', async t => {
+test('scheduled probes require authorization and take a server offline after three missed rounds', async t => {
+  const initialSlot = Date.UTC(2026, 11, 1, 8);
+  const interval = 300000;
+  t.mock.timers.enable({ apis: ['Date'], now: initialSlot });
   const db = isolatedDatabase();
   t.after(() => db.sqlite.close());
   const id = '1'.repeat(32);
@@ -74,7 +77,7 @@ test('scheduled probes require authorization and publish a confirmed game-port r
   assert.deepEqual(await privateResponse.json(), {
     servers: [{ ...unprobed, host: '1.1.1.1', port: 37015 }], canViewAddresses: true
   });
-  await scheduleServerProbes({ scheduledTime: Date.now() }, env);
+  await scheduleServerProbes({ scheduledTime: initialSlot }, env);
   const { jobs: scheduled } = await jobs();
   assert.equal(scheduled.length, 1);
   const [{ payload, signature, challenge }] = scheduled;
@@ -92,15 +95,41 @@ test('scheduled probes require authorization and publish a confirmed game-port r
   assert.ok(reachable.lastProbedAt && reachable.lastReachableAt);
   assert.equal(reachable.challenge, undefined);
 
-  db.sqlite.prepare('UPDATE server_status_probes SET scheduled_at = ?').run(now() - 2000);
-  assert.equal((await state()).reachability, 'stale');
-  const [later] = (await jobs()).jobs;
-  await request('/server/status-probe/sent', { method: 'POST', headers: runner,
-    body: JSON.stringify({ challenges: [later.challenge] }) });
-  db.sqlite.prepare('UPDATE server_status_probes SET expires_at = ? WHERE challenge = ?').run(now() - 1, later.challenge);
+  for (let round = 1; round <= 3; round++) {
+    const slot = initialSlot + round * interval;
+    t.mock.timers.setTime(slot);
+    await scheduleServerProbes({ scheduledTime: slot }, env);
+    await scheduleServerProbes({ scheduledTime: slot }, env);
+    if (round < 3) {
+      const { jobs: expected } = await jobs();
+      assert.equal(expected.length, 1);
+      assert.equal((await jobs()).jobs.length, 0);
+      if (round === 1) {
+        await request('/server/status-probe/sent', { method: 'POST', headers: runner,
+          body: JSON.stringify({ challenges: [expected[0].challenge] }) });
+      }
+    }
+    assert.equal((await state()).online, true);
+    t.mock.timers.setTime(slot + 120000);
+    assert.equal((await state()).online, round < 3);
+  }
   const unreachable = await state();
   assert.equal(unreachable.reachability, 'no_response');
   assert.equal(unreachable.online, false);
+
+  const later = initialSlot + 3 * 86400000;
+  t.mock.timers.setTime(later);
+  await scheduleServerProbes({ scheduledTime: later }, env);
+  const stale = await state();
+  assert.equal(stale.reachability, 'stale');
+  assert.equal(stale.online, false);
+  const [recovery] = (await jobs()).jobs;
+  assert.equal((await request('/server/status-probe/confirm?challenge=' + recovery.challenge,
+    { method: 'POST', headers: server })).status, 200);
+  assert.equal((await state()).online, true);
+  assert.equal((await request('/server/remove_server', { method: 'DELETE', headers: server })).status, 200);
+  assert.equal((await state()).online, false);
+  assert.equal((await state()).runtime, 'stopped');
 });
 
 test('anti-cheat seals authenticated bans and does not replay them after manual unban', async t => {

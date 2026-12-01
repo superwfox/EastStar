@@ -5,6 +5,8 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Changed
+- 服务器状态页按现有周期为所有登记服排入探测。连续三轮无有效回执后显示离线，并在恢复回执后重新显示在线。正常关服后直接显示离线。
+- 官网页面适配手机全宽视口。首页顶部安全区随滚动区段切换颜色。
 - 官网与游戏列表采用主服审核后的名称和简介，QQ 群附在游戏简介末尾。官网状态页默认展示在线服，可切换到娱乐服、正式服或离线服。服务器地址只在维护者登录时返回。
 - 专用服 TUI 增加密码开关与 `/password`。密码输入时遮掩，按 Windows 用户加密保存，并同步到当前登记。
 - Cloudflare 发布目标改为 Workers。服务端模块与官网公开静态文件分别构建，API 按原有路径进入 Worker，发布前检查 D1 绑定、Worker Secrets 和 Wrangler 打包结果。
