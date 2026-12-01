@@ -24,6 +24,7 @@ jobs:
 
     env:
       EASTSTAR_MASTER_ORIGIN: https://eaststar.top
+      EASTSTAR_UPSTREAM_CACHE: ${{ github.workspace }}/.upstream-cache
 
     steps:
       - uses: actions/checkout@v6
@@ -38,8 +39,24 @@ jobs:
         with:
           nix_conf: |
             experimental-features = nix-command flakes
+            keep-outputs = true
+            keep-derivations = true
+
+      - name: Cache pristine Northstar checkout and submodules
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.EASTSTAR_UPSTREAM_CACHE }}
+          key: eaststar-upstream-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-upstream.mjs') }}
 
       - run: node scripts/prepare-upstream.mjs --origin "$EASTSTAR_MASTER_ORIGIN"
+
+      - name: Restore and save Nix build cache
+        uses: nix-community/cache-nix-action@v7
+        continue-on-error: true
+        with:
+          primary-key: eaststar-nix-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'scripts/prepare-upstream.mjs', 'scripts/EastStarDedicatedServerStart.*', 'scripts/prepare-dedicated.ps1', 'scripts/sweep.*', '.upstream/v1.31.16/flake.lock', '.github/workflows/package.yml') }}
+          restore-prefixes-first-match: eaststar-nix-v1-${{ runner.os }}-${{ runner.arch }}-
+          gc-max-store-size-linux: 8G
 
       - run: nix build --print-build-logs .#release-zip
         working-directory: .upstream/v1.31.16

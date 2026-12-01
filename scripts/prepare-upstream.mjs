@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,42 @@ mkdirSync(resolve(target, '..'), { recursive: true });
 
 const gitOptions = process.platform === 'win32' ? ['-c', 'http.sslBackend=openssl'] : [];
 const git = (cwd, ...params) => execFileSync('git', [...gitOptions, ...params], { cwd, encoding: 'utf8' });
-git(root, 'clone', '--depth', '1', '--branch', tag, '--single-branch', 'https://github.com/R2Northstar/Northstar.git', target);
+const clone = (destination) => git(root, 'clone', '--depth', '1', '--branch', tag, '--single-branch', 'https://github.com/R2Northstar/Northstar.git', destination);
+const sourceCache = !verify && process.env.EASTSTAR_UPSTREAM_CACHE;
+if (sourceCache) {
+  const cache = resolve(sourceCache, commit);
+  if (!existsSync(cache)) {
+    mkdirSync(resolve(cache, '..'), { recursive: true });
+    const staging = mkdtempSync(join(resolve(cache, '..'), '.clone-'));
+    try {
+      const clean = join(staging, 'Northstar');
+      clone(clean);
+      if (git(clean, 'rev-parse', 'HEAD').trim() !== commit) throw new Error('Unexpected upstream cache commit');
+      git(clean, 'submodule', 'update', '--init', '--recursive', '--depth', '1');
+      renameSync(clean, cache);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  }
+  let valid = false;
+  try {
+    valid = git(cache, 'rev-parse', 'HEAD').trim() === commit &&
+      !git(cache, 'status', '--porcelain', '--ignore-submodules=none').trim() &&
+      !git(cache, 'submodule', 'status', '--recursive').split('\n').some(line => /^[+U-]/.test(line));
+  } catch {
+    console.warn('Unable to validate upstream cache.');
+  }
+  if (valid) {
+    // Keep the cached checkout untouched; apply every EastStar patch to a fresh copy.
+    cpSync(cache, target, { recursive: true, verbatimSymlinks: true });
+    console.log(`Using pristine upstream checkout ${commit}.`);
+  } else {
+    console.warn('Invalid upstream cache; cloning from upstream instead. Delete the stale Actions cache.');
+    clone(target);
+  }
+} else {
+  clone(target);
+}
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
 for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
   'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch']) {
