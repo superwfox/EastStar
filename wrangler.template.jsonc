@@ -19,6 +19,12 @@
     "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false }
   },
+  "ratelimits": [
+    { "name": "EASTSTAR_API_IP_LIMIT", "namespace_id": "43018501", "simple": { "limit": 600, "period": 60 } },
+    { "name": "EASTSTAR_LOGIN_IP_LIMIT", "namespace_id": "43018502", "simple": { "limit": 30, "period": 60 } },
+    { "name": "EASTSTAR_LOGIN_SERVICE_LIMIT", "namespace_id": "43018503", "simple": { "limit": 300, "period": 60 } },
+    { "name": "EASTSTAR_PUBLIC_IP_LIMIT", "namespace_id": "43018504", "simple": { "limit": 120, "period": 60 } }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

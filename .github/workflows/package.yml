@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      EASTSTAR_MASTER_ORIGIN: ${{ vars.EASTSTAR_MASTER_ORIGIN }}
+      EASTSTAR_MASTER_ORIGIN: https://eaststar.top
 
     steps:
       - uses: actions/checkout@v6

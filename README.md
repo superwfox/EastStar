@@ -93,7 +93,15 @@ npx --yes wrangler@4 dev --config .wrangler/worker.jsonc
 
 生产发布读取 `EastStar` 和 `EastStar-Web` 的 `main`。在 GitHub `production` 环境配置 `EASTSTAR_WORKER_NAME`、现有 D1 的 `EASTSTAR_D1_ID`、`CLOUDFLARE_ACCOUNT_ID`，以及具备 Workers 和 D1 权限的 `CLOUDFLARE_API_TOKEN` Secret。工作流先执行语法检查、服务端测试、上游产物校验和 Wrangler dry-run，再核对 Worker 的必需 Secrets、应用 D1 迁移并发布。
 
-生产域名 `eaststar.top` 通过 Cloudflare 的 `eaststar.top/*` 路由交给 `eaststar-pilot` Worker。路由在 Cloudflare 管理，Wrangler 构建配置保留该路由。原 Pages 项目及域名关联保留，移除这条 Worker 路由即可让生产域名回到 Pages。切换后检查官网、游戏 API，以及 GitHub OAuth 是否使用 `https://eaststar.top/api/site/auth/callback`。[Cloudflare Worker 路由](https://developers.cloudflare.com/workers/configuration/routing/routes/)
+生产域名 `eaststar.top` 是 `eaststar-pilot` Worker 的自定义域名。LTS 打包使用 `https://eaststar.top` 作为主服地址。
+
+### API 防刷
+
+Cloudflare WAF 在边缘对这四组 API 路径合计按来源 IP 限速，每 10 秒 150 次，超出后拦截 10 秒。
+
+`/client/*`、`/server/*`、`/accounts/*` 和 `/api/site/*` 在鉴权前按来源地址限流。每个 Cloudflare 节点的基础额度为每分钟 600 次。服务器列表和举报列表每个接口每分钟 120 次。EA 登录和 GitHub OAuth 每种服务每个来源每分钟 30 次，每个节点每种服务合计每分钟 300 次。IPv6 按 `/64` 计数。触发 Worker 限流返回 `429` 和 `Retry-After: 60`。
+
+需要为自用脚本豁免 Worker 限流时，在 `eaststar-pilot` Worker 添加运行时 Secret `EASTSTAR_RATE_LIMIT_BYPASS_KEY`，值为 32 字节随机值对应的 64 位小写十六进制。调用时通过 HTTPS 发送 `X-EastStar-Rate-Limit-Key` 请求头。WAF、登录和接口权限照常检查，已有业务额度仍生效。
 
 ## 上游与许可证
 
