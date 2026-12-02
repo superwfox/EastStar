@@ -90,7 +90,7 @@ index a9842ab..abc67f2 100644
  
 +	bool eastStarLobby = false
 +	#if !VANILLA
-+		eastStarLobby = GetConVarBool( "ns_eaststar_enabled" )
++		eastStarLobby = NSEastStarMenuEnabled() || GetConVarBool( "ns_eaststar_enabled" )
 +	#endif
 +
  	int headerIndex = 0
