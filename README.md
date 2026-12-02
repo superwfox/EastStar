@@ -37,6 +37,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 
 放行开服码指定的 UDP 端口，打开专用服目录里的 `EastStarDedicatedServerStart.bat`，首次启动时粘贴 `ID:端口:Key` 格式的开服码。凭据会保存在 BAT 同目录的 `token.json`，请妥善保管。同机游玩时，通过 `EastStar Client.exe` 启动客户端。
 
+Slim 终端在启动登记成功后会检查一次公网 UDP。若已发送探测但专用服没有回执，终端会提示检查 FRP 隧道、UDP 转发和防火墙。探测机未能发包时，终端会提示暂时无法检查。
+
 终端日志可以用鼠标滚轮翻阅，命令按 `Tab` 补全，聊天以全角 `：` 开头，`Ctrl+C` 正常关服。低 TPS 自动重启默认启用，可通过 `/config` 切换。最近 60 秒的平均 TPS 降至目标值的 90% 时，专用服会预约本局结算后重启。例如目标为 60 TPS 时，阈值为 54 TPS。
 
 专用服默认向玩家分发实时 TPS，玩家按 `Tab` 可在计分板的 Ping 右侧查看。服主可在终端输入 `/config`，选中「向玩家分发 TPS」后按 `Enter` 切换。玩家可通过 `ns_eaststar_show_tps 0` 关闭自己的显示。

@@ -1,0 +1,166 @@
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index 7619be4..217d3c4 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -665,6 +665,8 @@ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char*
+ 
+ 				RemoteAuthData newAuthData {};
+ 				strncpy_s(newAuthData.uid, sizeof(newAuthData.uid), authInfoJson["id"].GetString(), sizeof(newAuthData.uid) - 1);
++				if (EastStarEnabled())
++					strcpy_s(newAuthData.title, sizeof(newAuthData.title), ReadEastStarTitle(authInfoJson));
+ 
+ 				newAuthData.pdataSize = authInfoJson["persistentData"].GetArray().Size();
+ 				newAuthData.pdata = new char[newAuthData.pdataSize];
+@@ -1143,7 +1145,7 @@ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
+ 				eastStarJoinsInFlight.erase(token);
+ 				return;
+ 			}
+-			g_pServerAuthentication->AddRemotePlayer(token, uid, username, stored.body, expires);
++			g_pServerAuthentication->AddRemotePlayer(token, uid, username, stored.body, expires, ReadEastStarTitle(obj));
+ 			const auto prepared = EastStarRequest(url + "&reject=", "POST", boot);
+ 			if (prepared.status != 200)
+ 			{
+diff --git a/launcher/primedev/server/auth/serverauthentication.h b/launcher/primedev/server/auth/serverauthentication.h
+index c80b2be..0ea71b8 100644
+--- a/launcher/primedev/server/auth/serverauthentication.h
++++ b/launcher/primedev/server/auth/serverauthentication.h
+@@ -3,6 +3,7 @@
+ #include "engine/r2engine.h"
+ #include <unordered_map>
+ #include <string>
++#include <string_view>
+ #include <ctime>
+ #include <chrono>
+ 
+@@ -10,6 +11,7 @@ struct RemoteAuthData
+ {
+ 	char uid[33];
+ 	char username[64];
++	char title[16] {};
+ 
+ 	// pdata
+ 	char* pdata;
+@@ -50,7 +52,7 @@ public:
+ 	bool m_bStartingLocalSPGame = false;
+ 
+ public:
+-	void AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires = 0);
++	void AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires = 0, std::string_view title = {});
+ 
+ 	void AddPlayer(CBaseClient* pPlayer, const char* pAuthToken);
+ 	void RemovePlayer(CBaseClient* pPlayer);
+diff --git a/launcher/primedev/server/auth/serverauthentication.cpp b/launcher/primedev/server/auth/serverauthentication.cpp
+index 35952bf..8a367bb 100644
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -35,13 +35,15 @@ static uint64_t HashPersistenceBuffer(const char* data, size_t size)
+ 	return hash;
+ }
+ 
+-void ServerAuthenticationManager::AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires)
++void ServerAuthenticationManager::AddRemotePlayer(std::string token, uint64_t uid, std::string username, std::string pdata, time_t expires, std::string_view title)
+ {
+ 	std::string uidS = std::to_string(uid);
+ 
+ 	RemoteAuthData newAuthData {};
+ 	strncpy_s(newAuthData.uid, sizeof(newAuthData.uid), uidS.c_str(), uidS.length());
+ 	strncpy_s(newAuthData.username, sizeof(newAuthData.username), username.c_str(), username.length());
++	if (!title.empty() && title.size() < sizeof(newAuthData.title))
++		memcpy(newAuthData.title, title.data(), title.size());
+ 	newAuthData.pdata = new char[pdata.length()];
+ 	newAuthData.pdataSize = pdata.length();
+ 	memcpy(newAuthData.pdata, pdata.c_str(), newAuthData.pdataSize);
+@@ -219,6 +221,9 @@ void ServerAuthenticationManager::AuthenticatePlayer(CBaseClient* pPlayer, uint6
+ 			memcpy(pPlayer->m_PersistenceBuffer, authData->second.pdata, authData->second.pdataSize);
+ 		}
+ 
++		if (EastStarEnabled())
++			strcpy_s(pPlayer->m_ClanTag, sizeof(pPlayer->m_ClanTag), authData->second.title);
++
+ 		// set persistent data as ready
+ 		pPlayer->m_iPersistenceReady = ePersistenceReady::READY_REMOTE;
+ 	}
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+index a9842ab..abc67f2 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+@@ -293,6 +293,11 @@ void function SetupComboButtonTest( var menu )
+ 	ComboStruct comboStruct = ComboButtons_Create( menu )
+ 	file.lobbyComboStruct = comboStruct
+ 
++	bool eastStarLobby = false
++	#if !VANILLA
++		eastStarLobby = GetConVarBool( "ns_eaststar_enabled" )
++	#endif
++
+ 	int headerIndex = 0
+ 	int buttonIndex = 0
+ 	file.playHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MENU_HEADER_PLAY" )
+@@ -340,6 +345,12 @@ void function SetupComboButtonTest( var menu )
+ 	Hud_AddEventHandler( titanButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "EditTitanLoadoutsMenu" ) ) )
+ 	file.boostsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_BOOSTS" )
+ 	Hud_AddEventHandler( file.boostsButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "BurnCardMenu" ) ) )
++	if ( eastStarLobby )
++	{
++		var titleButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "頭銜" )
++		file.lobbyButtons.append( titleButton )
++		Hud_AddEventHandler( titleButton, UIE_CLICK, OpenEastStarTitleMenu )
++	}
+ 
+ 	headerIndex++
+ 	buttonIndex = 0
+@@ -364,12 +375,15 @@ void function SetupComboButtonTest( var menu )
+ 	file.inboxButton = networksInbox
+ 	file.lobbyButtons.append( networksInbox )
+ 	Hud_AddEventHandler( networksInbox, UIE_CLICK, OnInboxButton_Activate )
+-	var switchButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#COMMUNITY_SWITCHCOMMUNITY" )
+-	Hud_AddEventHandler( switchButton, UIE_CLICK, OnSwitchButton_Activate )
+-	var browseButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#COMMUNITY_BROWSE_NETWORKS" )
+-	file.lobbyButtons.append( browseButton )
+-	Hud_AddEventHandler( browseButton, UIE_CLICK, OnBrowseNetworksButton_Activate )
+-	file.browseNetworkButton = browseButton
++	if ( !eastStarLobby )
++	{
++		var switchButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#COMMUNITY_SWITCHCOMMUNITY" )
++		Hud_AddEventHandler( switchButton, UIE_CLICK, OnSwitchButton_Activate )
++		var browseButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#COMMUNITY_BROWSE_NETWORKS" )
++		file.lobbyButtons.append( browseButton )
++		Hud_AddEventHandler( browseButton, UIE_CLICK, OnBrowseNetworksButton_Activate )
++		file.browseNetworkButton = browseButton
++	}
+ 	#if NETWORK_INVITE
+ 		file.inviteFriendsToNetworkButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#INVITE_FRIENDS" )
+ 		file.lobbyButtons.append( file.inviteFriendsToNetworkButton )
+@@ -402,9 +416,11 @@ void function SetupComboButtonTest( var menu )
+ 		var soundButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#VIDEO" )
+ 		Hud_AddEventHandler( soundButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "VideoMenu" ) ) )
+ 	#endif
+-	// MOD SETTINGS
+-	var modSettingsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MOD_SETTINGS" )
+-	Hud_AddEventHandler( modSettingsButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "ModSettings" ) ) )
++	if ( !eastStarLobby )
++	{
++		var modSettingsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MOD_SETTINGS" )
++		Hud_AddEventHandler( modSettingsButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "ModSettings" ) ) )
++	}
+ 
+ 	comboStruct.navUpButtonDisabled = true
+ 	comboStruct.navDownButton = file.genUpButton
+diff --git a/mods/Northstar.Client/mod.json b/mods/Northstar.Client/mod.json
+index 4b713ba..b08c75f 100644
+--- a/mods/Northstar.Client/mod.json
++++ b/mods/Northstar.Client/mod.json
+@@ -113,6 +113,13 @@
+ 				"Before": "AddNorthstarConnectWithPasswordMenu"
+ 			}
+ 		},
++		{
++			"Path": "ui/menu_eaststar_title.nut",
++			"RunOn": "UI",
++			"UICallback": {
++				"Before": "AddEastStarTitleMenu"
++			}
++		},
+ 		{
+ 			"Path": "ui/menu_eaststar_welcome.nut",
+ 			"RunOn": "UI",

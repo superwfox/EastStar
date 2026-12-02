@@ -6,7 +6,7 @@ import {
 } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
-import { confirmServerProbe, handleProbeRunner } from './server-probes.mjs';
+import { confirmServerProbe, handleProbeRunner, serverRunOnline, startupProbe } from './server-probes.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -96,7 +96,9 @@ export function createMaster(registry, starterData) {
 
   async function clientAuth(db, uid, token) {
     if (!/^[a-f0-9]{32}$/.test(token ?? '')) fail(401, 'INVALID_MASTERSERVER_TOKEN', 'Sign in to EastStar again');
-    const player = await query(db, 'SELECT uid, username FROM players WHERE uid = ? AND token_hash = ? AND token_expires > ?',
+    const player = await query(db, `SELECT players.uid, username, COALESCE(player_titles.title, '') AS title
+      FROM players LEFT JOIN player_titles ON player_titles.uid = players.uid
+      WHERE players.uid = ? AND token_hash = ? AND token_expires > ?`,
       uid, await hash(token), now()).first();
     if (!player) fail(401, 'INVALID_MASTERSERVER_TOKEN', 'Sign in to EastStar again');
     return player;
@@ -165,7 +167,8 @@ export function createMaster(registry, starterData) {
     await requireUnbannedPlayer(db, uid);
     const id = params.get('server');
     const entry = await registeredServer(db, catalog, id);
-    const server = entry && await query(db, 'SELECT * FROM server_runs WHERE server_id = ? AND stopped_at IS NULL', id).first();
+    const server = entry && await query(db, `SELECT run.* FROM server_runs AS run
+      WHERE run.server_id = ? AND ${serverRunOnline}`, id, now()).first();
     const secret = await registeredServerKey(env, entry);
     if (!server || !secret) fail(404, 'GAMESERVER_NOT_FOUND', 'The game server is unavailable');
     if (server.password_hash && !safeEqual(server.password_hash, await hash(`${secret}:${field(params.get('password') ?? '', 128)}`))) {
@@ -194,7 +197,7 @@ export function createMaster(registry, starterData) {
       await requireUnbannedPlayer(db, uid);
       fail(409, 'SAVE_PENDING', 'The previous server has not confirmed your final save. Try again after leaving it.');
     }
-    const payload = `{"type":"connect","token":${JSON.stringify(ticket)},"uid":${uid},"username":${JSON.stringify(player.username)},"time":${time},"expires":${expires}}`;
+    const payload = `{"type":"connect","token":${JSON.stringify(ticket)},"uid":${uid},"username":${JSON.stringify(player.username)},"title":${JSON.stringify(player.title)},"time":${time},"expires":${expires}}`;
     const signatureKey = hex(await sign(secret, `boot:${server.boot_id}`)).slice(0, 32);
     return json({ success: true, ip: server.address, port: server.port, authToken: ticket, expires,
       prepare: { payload, signature: hex(await sign(signatureKey, payload)) } });
@@ -269,10 +272,10 @@ export function createMaster(registry, starterData) {
     const db = env.DB;
     try {
       if (path === '/client/servers' && request.method === 'GET') {
-        const { results } = await db.prepare(`SELECT run.*, application.status AS application_status,
+        const { results } = await query(db, `SELECT run.*, application.status AS application_status,
           application.name AS approved_name, application.description AS approved_description, application.qq AS approved_qq
           FROM server_runs AS run LEFT JOIN server_applications AS application ON application.id = run.server_id
-          WHERE run.stopped_at IS NULL ORDER BY COALESCE(application.name, run.name)`).all();
+          WHERE ${serverRunOnline} ORDER BY COALESCE(application.name, run.name)`, now()).all();
         const list = results.filter(server => catalog.has(server.server_id) || server.application_status === 'approved').map(server => {
           const managed = !catalog.has(server.server_id);
           return {
@@ -293,15 +296,32 @@ export function createMaster(registry, starterData) {
         const ray = /^[a-f0-9]{16,32}(?:-[A-Z0-9]{3,5})?$/i.test(header ?? '') ? header : null;
         const username = await verifyEA(uid, params.get('token'), ray);
         const token = randomHex(32);
-        await query(db, `INSERT INTO players VALUES (?, ?, ?, ?) ON CONFLICT (uid) DO UPDATE SET username = excluded.username,
+        await query(db, `INSERT INTO players (uid, username, token_hash, token_expires) VALUES (?, ?, ?, ?) ON CONFLICT (uid) DO UPDATE SET username = excluded.username,
           token_hash = excluded.token_hash, token_expires = excluded.token_expires`, uid, username, await hash(token), now() + 86400).run();
         return json({ success: true, token });
       }
       if (path === '/client/auth_with_self' && request.method === 'POST') {
         const uid = uidOf(params.get('id'));
-        await clientAuth(db, uid, params.get('playerToken'));
+        const player = await clientAuth(db, uid, params.get('playerToken'));
         const row = await query(db, 'SELECT data FROM saves WHERE uid = ?', uid).first();
-        return json({ success: true, id: uid, authToken: randomHex(31), persistentData: Array.from(row?.data ?? starter) });
+        return json({ success: true, id: uid, authToken: randomHex(31), title: player.title, persistentData: Array.from(row?.data ?? starter) });
+      }
+      if (path === '/client/title' && ['GET', 'POST'].includes(request.method)) {
+        const uid = uidOf(params.get('id'));
+        const token = bearerToken(request);
+        const player = await clientAuth(db, uid, token);
+        if (request.method === 'GET') return json({ title: player.title });
+        const body = await new Response(await readBody(request, 1024)).json().catch(() => null);
+        const title = typeof body?.title === 'string' ? body.title.trim() : null;
+        if (title === null || encoder.encode(title).byteLength > 15 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(title)) {
+          fail(400, 'BAD_REQUEST', 'Title must fit in 15 UTF-8 bytes and contain no control characters');
+        }
+        const updated = await query(db, `INSERT INTO player_titles (uid, title)
+          SELECT uid, ? FROM players WHERE uid = ? AND token_hash = ? AND token_expires > ?
+          ON CONFLICT (uid) DO UPDATE SET title = excluded.title`,
+          title, uid, await hash(token), now()).run();
+        if (!updated.meta.changes) fail(401, 'INVALID_MASTERSERVER_TOKEN', 'Sign in to EastStar again');
+        return json({ title });
       }
       if (path === '/client/auth_with_server' && request.method === 'POST') return await beginJoin(db, env, params);
       if (path === '/client/join_status' && request.method === 'POST') {
@@ -345,6 +365,9 @@ export function createMaster(registry, starterData) {
 
         if (path === '/server/status-probe/confirm' && request.method === 'POST') {
           return await confirmServerProbe(db, server, params.get('challenge'));
+        }
+        if (path === '/server/status-probe/startup' && ['GET', 'POST'].includes(request.method)) {
+          return await startupProbe(db, server, request.method === 'POST');
         }
         if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
         if (path === '/server/anticheat/ban' && request.method === 'POST') return await enforceAimDetection(request, db, server, uidOf);

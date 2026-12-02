@@ -1,0 +1,79 @@
+#base "eaststar_welcome_fonts.res"
+
+"resource/ui/menus/dialog.menu"
+{
+	menu
+	{
+		ControlName Frame
+		xpos 0
+		ypos 0
+		wide f0
+		tall f0
+		visible 1
+		enabled 1
+		infocus_bgcolor_override "0 0 0 0"
+		outoffocus_bgcolor_override "0 0 0 0"
+
+		Vignette
+		{
+			ControlName ImagePanel
+			InheritProperties MenuVignette
+		}
+
+		DialogHeader
+		{
+			ControlName Label
+			InheritProperties MenuTitle
+			labelText "頭銜"
+		}
+
+		ImgTopBar
+		{
+			ControlName ImagePanel
+			InheritProperties MenuTopBar
+		}
+
+		DialogMessage
+		{
+			ControlName TextEntry
+			xpos 120
+			ypos 170
+			wide 420
+			tall 44
+			visible 1
+			enabled 1
+			editable 1
+			unicode 1
+			maxchars 15
+			keyboardTitle "頭銜"
+		}
+
+		SaveButton
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 230
+			wide 160
+			labelText "儲存"
+			visible 1
+		}
+
+		Status
+		{
+			ControlName Label
+			xpos 120
+			ypos 285
+			wide 780
+			tall 32
+			font Default_28
+			textAlignment west
+		}
+
+		FooterButtons
+		{
+			ControlName CNestedPanel
+			InheritProperties FooterButtons
+		}
+	}
+}

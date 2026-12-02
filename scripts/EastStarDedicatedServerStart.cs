@@ -257,6 +257,24 @@ public sealed class EastStarDedicatedTui
                 AddLine("密码已保存，MS 尚未确认，正在重试。");
             else if (fields[0] == "password_synced")
                 AddLine("MS 已同步专用服密码设置。");
+            else if (fields[0] == "udp_probe" && fields.Length == 2)
+            {
+                switch (fields[1])
+                {
+                    case "checking":
+                        AddLine("[公网 UDP] 正在检查登记的游戏端口…");
+                        break;
+                    case "reachable":
+                        AddLine("[公网 UDP] 探测成功，公网游戏端口可达。");
+                        break;
+                    case "no_response":
+                        AddLine("[公网 UDP] 探测未收到回执。请确认 FRP 隧道已启动，并检查 UDP 转发和防火墙。");
+                        break;
+                    case "unavailable":
+                        AddLine("[公网 UDP] 暂时无法完成检查，主服未提供可用的探测结果。");
+                        break;
+                }
+            }
             else if (fields[0] == "progress" && fields.Length == 3)
             {
                 int elapsed, duration;

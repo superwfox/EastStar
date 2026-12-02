@@ -7,7 +7,7 @@ Scheme
 			isproportional	only
 			1
 			{
-				name		SimHei
+				name		NotoSansSC-Bold
 				tall		41
 				antialias	1
 			}
@@ -17,7 +17,7 @@ Scheme
 			isproportional	only
 			1
 			{
-				name		SimHei
+				name		NotoSansSC-Bold
 				tall		28
 				antialias	1
 			}

@@ -2,7 +2,7 @@ import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, encoder, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount, webSession } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
-import { offlineProbeCount, publicServerProbe } from './server-probes.mjs';
+import { publicServerProbe, serverRunOnline } from './server-probes.mjs';
 import {
   deletePlayerReport, findModerationPlayers, listPlayerReports, readReportSnapshot, refreshReportSnapshot, setPlayerBan
 } from './match-services.mjs';
@@ -110,12 +110,7 @@ async function listCertified(db, catalog, showAddress) {
     query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at,
       probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at, probe.expires_at) AS probe_at,
       probe.confirmed_at AS probe_confirmed,
-      (SELECT COUNT(*) FROM (
-        SELECT recent.confirmed_at FROM server_status_probes AS recent
-        WHERE recent.server_id = run.server_id AND recent.boot_id = run.boot_id
-          AND (recent.confirmed_at IS NOT NULL OR recent.expires_at <= ?)
-        ORDER BY recent.scheduled_at DESC LIMIT ?
-      ) AS recent_results WHERE recent_results.confirmed_at IS NULL) AS failed_probes,
+      (${serverRunOnline}) AS online,
       (SELECT received.confirmed_at FROM server_status_probes AS received
         WHERE received.server_id = run.server_id AND received.boot_id = run.boot_id AND received.confirmed_at IS NOT NULL
         ORDER BY received.scheduled_at DESC LIMIT 1) AS last_reachable_at
@@ -124,7 +119,7 @@ async function listCertified(db, catalog, showAddress) {
         WHERE candidate.server_id = run.server_id AND candidate.boot_id = run.boot_id
         AND (candidate.confirmed_at IS NOT NULL OR candidate.expires_at <= ?)
         ORDER BY candidate.scheduled_at DESC LIMIT 1
-      ) AND run.stopped_at IS NULL`, timestamp, offlineProbeCount, timestamp)
+      ) AND run.stopped_at IS NULL`, timestamp, timestamp)
   ]);
   const runtime = new Map(runs.results.map((run) => [run.server_id, run]));
   const published = [...catalog.values(), ...applications.results.filter((row) => !catalog.has(row.id))];
@@ -137,7 +132,7 @@ async function listCertified(db, catalog, showAddress) {
       name: displayServerName(row.name || run?.name), description: row.type ? row.description : run?.description ?? '',
       qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: registered ? run.map : undefined,
       runtime: registered ? 'registered' : run ? 'stopped' : 'unregistered', lastRegisteredAt: run?.started_at,
-      online: registered && run.failed_probes < offlineProbeCount,
+      online: Boolean(run?.online),
       updatedAt: Math.max(row.updated_at ?? 0, run?.started_at ?? 0, run?.stopped_at ?? 0, probe.lastProbedAt ?? 0) || null,
       ...probe
     };

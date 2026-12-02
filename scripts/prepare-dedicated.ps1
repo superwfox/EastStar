@@ -115,10 +115,6 @@ try {
     }
     $pluginOutput = Join-Path $profileOutput 'plugins'
     New-Item -Path $pluginOutput -ItemType Directory -Force | Out-Null
-    foreach ($name in @('DiscordRPC.dll', 'ranim.dll', 'serialized_io.dll')) {
-        $file = Join-Path $profile "plugins\$name"
-        if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $pluginOutput }
-    }
     if ($zipPath) {
         if (!(Split-Path -Parent $extracted).Equals($staging, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Refusing to clean up outside the staging directory.'

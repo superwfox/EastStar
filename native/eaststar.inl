@@ -1,5 +1,6 @@
 // Included by masterserver.cpp to share the existing curl and engine interfaces.
 #include "config/profile.h"
+#include "core/vanilla.h"
 #include <algorithm>
 #include <atomic>
 #include <bcrypt.h>
@@ -130,6 +131,77 @@ EastStarResponse EastStarRequest(const std::string& url, const char* method, con
 	if (curl_easy_perform(curl) == CURLE_OK)
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
 	return response;
+}
+
+const char* ReadEastStarTitle(const rapidjson_document& body)
+{
+	if (!body.IsObject() || !body.HasMember("title") || !body["title"].IsString())
+		return "";
+	const auto& title = body["title"];
+	const std::string_view bytes(title.GetString(), title.GetStringLength());
+	if (bytes.size() > 15 || std::any_of(bytes.begin(), bytes.end(), [](unsigned char byte) { return byte < 32 || byte == 127; }))
+		return "";
+	return title.GetString();
+}
+
+std::future<EastStarResponse> eastStarTitleRequest;
+
+ADD_SQFUNC("bool", NSEastStarRequestTitle, "bool save, string title", "", ScriptContext::UI)
+{
+	auto* squirrel = g_pSquirrel[context];
+	const bool save = squirrel->getbool(sqvm, 1);
+	const std::string title = squirrel->getstring(sqvm, 2);
+	if (eastStarTitleRequest.valid() && eastStarTitleRequest.wait_for(0ms) == std::future_status::ready)
+		eastStarTitleRequest = {};
+	const bool allowed = EastStarEnabled() && !g_pVanillaCompatibility->GetVanillaCompatibility() &&
+		g_pLocalPlayerUserID && *g_pLocalPlayerUserID && g_pMasterServerManager &&
+		IsHex(g_pMasterServerManager->m_sOwnClientAuthToken, 32) &&
+		!eastStarTitleRequest.valid() && title.size() <= 15;
+	if (!allowed)
+	{
+		squirrel->pushbool(sqvm, false);
+		return SQRESULT_NOTNULL;
+	}
+	const auto url = fmt::format("{}/client/title?id={}", Cvar_ns_masterserver_hostname->GetString(), g_pLocalPlayerUserID);
+	const std::string token = g_pMasterServerManager->m_sOwnClientAuthToken;
+	try
+	{
+		eastStarTitleRequest = std::async(std::launch::async, [url, token, save, title] {
+			if (!save)
+				return EastStarRequest(url, "GET", {}, token);
+			rapidjson::StringBuffer body;
+			rapidjson::Writer<rapidjson::StringBuffer> writer(body);
+			writer.StartObject();
+			writer.Key("title");
+			writer.String(title.data(), static_cast<rapidjson::SizeType>(title.size()));
+			writer.EndObject();
+			const std::string json(body.GetString(), body.GetSize());
+			return EastStarRequest(url, "POST", {}, token, nullptr, 5000L, &json);
+		});
+	}
+	catch (const std::system_error&) {}
+	squirrel->pushbool(sqvm, eastStarTitleRequest.valid());
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("string", NSEastStarPollTitle, "", "", ScriptContext::UI)
+{
+	std::string result;
+	if (eastStarTitleRequest.valid() && eastStarTitleRequest.wait_for(0ms) == std::future_status::ready)
+	{
+		result = "error";
+		try
+		{
+			const auto response = eastStarTitleRequest.get();
+			rapidjson_document body;
+			body.Parse(response.body.c_str());
+			if (response.status == 200 && body.IsObject() && body.HasMember("title") && body["title"].IsString())
+				result = std::string("ok:") + ReadEastStarTitle(body);
+		}
+		catch (const std::exception&) {}
+	}
+	g_pSquirrel[context]->pushstring(sqvm, result.c_str());
+	return SQRESULT_NOTNULL;
 }
 
 // Use the engine's ordinary connectionless transport for the Pages-signed notice.
@@ -333,6 +405,63 @@ static std::string EastStarBoot()
 {
 	std::lock_guard<std::mutex> lock(eastStarRunMutex);
 	return eastStarBootId;
+}
+
+std::string ServiceEastStarDedicatedUdpCheck()
+{
+	static std::future<EastStarResponse> request;
+	static std::chrono::steady_clock::time_point nextCheck, deadline;
+	static std::string probeBoot;
+	static bool queued = false, finished = false;
+	if (finished || !EastStarGameServer() || !g_pMasterServerManager || !*g_pMasterServerManager->m_sOwnServerId)
+		return {};
+	if (request.valid() && request.wait_for(0ms) != std::future_status::ready)
+		return {};
+
+	const auto now = std::chrono::steady_clock::now();
+	const auto boot = EastStarBoot();
+	const bool newBoot = probeBoot != boot;
+	try
+	{
+		const auto response = request.valid() ? request.get() : EastStarResponse{};
+		if (newBoot)
+		{
+			probeBoot = boot;
+			queued = false;
+			nextCheck = now;
+			deadline = now + 65s;
+		}
+		else if (response.status == 200)
+		{
+			rapidjson_document body;
+			body.Parse(response.body.c_str());
+			if (body.IsObject() && body.HasMember("state") && body["state"].IsString())
+			{
+				const std::string_view state = body["state"].GetString();
+				if (state == "reachable" || state == "no_response" || state == "unavailable")
+				{
+					finished = true;
+					return std::string(state);
+				}
+				queued = state == "pending";
+			}
+		}
+		if (now < deadline)
+		{
+			if (now >= nextCheck)
+			{
+				const auto url = std::string(Cvar_ns_masterserver_hostname->GetString()) + "/server/status-probe/startup";
+				request = std::async(std::launch::async, [url, boot, queued = queued] {
+					return EastStarRequest(url, queued ? "GET" : "POST", boot);
+				});
+				nextCheck = now + 4s;
+			}
+			return newBoot ? "checking" : "";
+		}
+	}
+	catch (const std::exception&) {}
+	finished = true;
+	return "unavailable";
 }
 
 std::string EastStarDedicatedPassword(std::string_view legacy);

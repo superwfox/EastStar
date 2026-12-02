@@ -53,6 +53,12 @@ test('scheduled probes require authorization and take a server offline after thr
   const server = { Authorization: 'Bearer ' + key, 'X-EastStar-Server': id, 'X-EastStar-Boot': boot };
   const jobs = () => request('/server/status-probe/jobs', { method: 'POST', headers: runner }).then(r => r.json());
   const state = () => request('/api/site/servers').then(r => r.json()).then(r => r.servers[0]);
+  const gameList = () => request('/client/servers').then(r => r.json()).then(servers => servers.map(server => server.id));
+  const playerToken = 'c'.repeat(32);
+  const join = (stage) => request('/client/auth_with_server?' + new URLSearchParams({
+    id: '99', playerToken, server: id, stage
+  }), { method: 'POST' });
+  db.sqlite.prepare('INSERT INTO players (uid, username, token_hash, token_expires) VALUES (?, ?, ?, ?)').run('99', 'Test player', await hash(playerToken), now() + 4 * 86400);
 
   db.sqlite.prepare(`INSERT INTO server_runs
     (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players, password_hash, mods, started_at)
@@ -62,6 +68,8 @@ test('scheduled probes require authorization and take a server offline after thr
   const unprobed = await state();
   assert.equal(unprobed.reachability, 'unknown');
   assert.equal(unprobed.online, true);
+  assert.deepEqual(await gameList(), [id]);
+  assert.equal((await join('check')).status, 200);
   assert.equal(Object.hasOwn(unprobed, 'host'), false);
   assert.equal(Object.hasOwn(unprobed, 'port'), false);
   const sessions = db.sqlite.prepare('INSERT INTO site_sessions VALUES (?, ?, ?, ?)');
@@ -112,10 +120,17 @@ test('scheduled probes require authorization and take a server offline after thr
     assert.equal((await state()).online, true);
     t.mock.timers.setTime(slot + 120000);
     assert.equal((await state()).online, round < 3);
+    assert.deepEqual(await gameList(), round < 3 ? [id] : []);
   }
   const unreachable = await state();
   assert.equal(unreachable.reachability, 'no_response');
   assert.equal(unreachable.online, false);
+  for (const stage of ['check', '']) {
+    const response = await join(stage);
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).error.enum, 'GAMESERVER_NOT_FOUND');
+  }
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM joins').get().count, 0);
 
   const later = initialSlot + 3 * 86400000;
   t.mock.timers.setTime(later);
@@ -127,9 +142,69 @@ test('scheduled probes require authorization and take a server offline after thr
   assert.equal((await request('/server/status-probe/confirm?challenge=' + recovery.challenge,
     { method: 'POST', headers: server })).status, 200);
   assert.equal((await state()).online, true);
+  assert.deepEqual(await gameList(), [id]);
+  assert.equal((await join('')).status, 200);
   assert.equal((await request('/server/remove_server', { method: 'DELETE', headers: server })).status, 200);
   assert.equal((await state()).online, false);
   assert.equal((await state()).runtime, 'stopped');
+  assert.deepEqual(await gameList(), []);
+  assert.equal((await join('check')).status, 404);
+});
+
+test('startup UDP probes run outside the scheduled window and distinguish missing dispatch from missing replies', async t => {
+  const clock = Date.UTC(2026, 11, 1, 8, 2);
+  t.mock.timers.enable({ apis: ['Date'], now: clock });
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const id = '1'.repeat(32);
+  const key = 'a'.repeat(64);
+  const token = 'b'.repeat(64);
+  const catalog = validateRegistry([{ id, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]);
+  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key }), EASTSTAR_PROBE_TOKEN: token };
+  const handle = createMaster(catalog, '');
+  const request = (route, options) => handle(new Request('https://eaststar.example' + route, options), env, {});
+  const route = '/server/status-probe/';
+  const runner = { Authorization: 'Bearer ' + token };
+  let boot = '2'.repeat(32);
+  const server = () => ({ Authorization: 'Bearer ' + key, 'X-EastStar-Server': id, 'X-EastStar-Boot': boot });
+  const startup = (method = 'GET') => request(route + 'startup', { method, headers: server() }).then(r => r.json());
+  const jobs = () => request(route + 'jobs', { method: 'POST', headers: runner }).then(r => r.json()).then(r => r.jobs);
+  const sent = challenge => request(route + 'sent', { method: 'POST', headers: runner, body: JSON.stringify({ challenges: [challenge] }) });
+  const confirm = challenge => request(route + 'confirm?challenge=' + challenge, { method: 'POST', headers: server() });
+
+  db.sqlite.prepare(`INSERT INTO server_runs
+    (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players, password_hash, mods, started_at)
+    VALUES (?, ?, 1, '1.1.1.1', 37015, 'Test server', '', '', '', 8, '', '{"Mods":[]}', ?)`).run(id, boot, now());
+  assert.equal((await request(route + 'startup', { method: 'POST' })).status, 403);
+  assert.deepEqual(await startup('POST'), { state: 'pending' });
+  assert.deepEqual(await startup('POST'), { state: 'pending' });
+  const [first] = await jobs();
+  assert.equal(first.port, 37015);
+  assert.equal(first.signature, hex(await sign(hex(await sign(key, 'boot:' + boot)).slice(0, 32), first.payload)));
+  assert.deepEqual(await jobs(), []);
+  assert.equal((await confirm(first.challenge)).status, 200);
+  assert.deepEqual(await startup(), { state: 'reachable' });
+  assert.deepEqual(await startup('POST'), { state: 'reachable' });
+
+  boot = '3'.repeat(32);
+  db.sqlite.prepare('UPDATE server_runs SET boot_id = ? WHERE server_id = ?').run(boot, id);
+  assert.deepEqual(await startup('POST'), { state: 'pending' });
+  const [second] = await jobs();
+  assert.notEqual(second.challenge, first.challenge);
+  assert.equal((await confirm(first.challenge)).status, 404);
+  assert.equal((await sent(second.challenge)).status, 200);
+  t.mock.timers.setTime(clock + 25000);
+  assert.deepEqual(await startup(), { state: 'no_response' });
+  assert.deepEqual(await startup('POST'), { state: 'no_response' });
+
+  boot = '4'.repeat(32);
+  db.sqlite.prepare('UPDATE server_runs SET boot_id = ? WHERE server_id = ?').run(boot, id);
+  assert.deepEqual(await startup('POST'), { state: 'pending' });
+  t.mock.timers.setTime(clock + 56000);
+  assert.deepEqual(await startup(), { state: 'unavailable' });
+  assert.deepEqual(await jobs(), []);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM server_status_probes').get().count, 0);
+  assert.deepEqual((await request('/client/servers').then(r => r.json())).map(server => server.id), [id]);
 });
 
 test('anti-cheat seals authenticated bans and does not replay them after manual unban', async t => {
@@ -222,7 +297,17 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await register(A, bootA, 37015)).status, 200);
   assert.equal((await register(B, bootB, 37016)).status, 200);
   assert.equal((await req('/client/servers').then(r => r.json())).length, 2);
-  assert.equal((await req(`/client/auth_with_self?id=${uid}&playerToken=${playerToken}`, { method: 'POST' }).then(r => r.json())).id, uid);
+  const titlePath = `/client/title?id=${uid}`;
+  const playerHeaders = { Authorization: `Bearer ${playerToken}`, 'Content-Type': 'application/json' };
+  const setTitle = title => req(titlePath, { method: 'POST', headers: playerHeaders, body: JSON.stringify({ title }) });
+  assert.equal((await req(titlePath)).status, 401);
+  assert.deepEqual(await req(titlePath, { headers: playerHeaders }).then(r => r.json()), { title: '' });
+  assert.equal((await setTitle('天际守护者甲')).status, 400);
+  assert.equal((await setTitle('A\nB')).status, 400);
+  assert.deepEqual(await setTitle('  天际守护者  ').then(r => r.json()), { title: '天际守护者' });
+  const localPlayer = await req(`/client/auth_with_self?id=${uid}&playerToken=${playerToken}`, { method: 'POST' }).then(r => r.json());
+  assert.equal(localPlayer.id, uid);
+  assert.equal(localPlayer.title, '天际守护者');
 
   const join = (id, password = '') => req('/client/auth_with_server?' +
     new URLSearchParams({ id: uid, playerToken, server: id, password }), { method: 'POST' });
@@ -232,7 +317,10 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await setPassword('测试密码')).status, 200);
   assert.equal((await join(A)).status, 403);
   assert.equal((await req('/client/servers').then(r => r.json())).find(server => server.id === A).hasPassword, true);
-  const token = (await join(A, '测试密码').then(r => r.json())).authToken;
+  const firstJoin = await join(A, '测试密码').then(r => r.json());
+  const token = firstJoin.authToken;
+  assert.equal(JSON.parse(firstJoin.prepare.payload).title, '天际守护者');
+  assert.deepEqual(await setTitle('').then(r => r.json()), { title: '' });
   assert.equal(token.length, 31);
   assert.equal((await setPassword('')).status, 200);
   assert.equal((await req('/client/servers').then(r => r.json())).find(server => server.id === A).hasPassword, false);

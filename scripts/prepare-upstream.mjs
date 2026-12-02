@@ -59,7 +59,7 @@ if (sourceCache) {
 }
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
 for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
-  'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch']) {
+  'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {
@@ -74,6 +74,9 @@ if (verify) {
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
   mkdirSync(vguiDir, { recursive: true });
   copyFileSync(join(root, 'native', 'eaststar_welcome.vtf'), join(vguiDir, 'eaststar_welcome.vtf'));
+  const clientMod = join(target, 'mods', 'Northstar.Client', 'mod');
+  copyFileSync(join(root, 'native', 'eaststar_title.menu'), join(clientMod, 'resource', 'ui', 'menus', 'eaststar_title.menu'));
+  copyFileSync(join(root, 'native', 'menu_eaststar_title.nut'), join(clientMod, 'scripts', 'vscripts', 'ui', 'menu_eaststar_title.nut'));
   const customMod = join(target, 'mods', 'Northstar.Custom');
   const customManifest = join(customMod, 'mod.json');
   const custom = JSON.parse(readFileSync(customManifest, 'utf8'));

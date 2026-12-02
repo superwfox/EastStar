@@ -1,6 +1,6 @@
 {
   "Name": "EastStar.SimplifiedChinese",
-  "Description": "Simplified Chinese glyphs for the EastStar welcome dialog on Windows.",
+  "Description": "Noto Sans SC Bold for the game's Traditional Chinese font slots and EastStar dialogs.",
   "Version": "1.1.0",
   "LoadPriority": 10,
   "RequiredOnClient": false

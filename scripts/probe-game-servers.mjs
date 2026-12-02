@@ -57,7 +57,7 @@ async function probe() {
 
 do {
   try {
-    // Drain a complete scheduled window even when it has several batches.
+    // Drain ready probes even when the queue has several batches.
     while (await probe() === 32) {}
   } catch (error) {
     console.error('Server status probe: ' + error.message);

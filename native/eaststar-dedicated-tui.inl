@@ -10,6 +10,7 @@
 #include <string_view>
 
 std::future<long> SyncEastStarDedicatedPassword(std::string password);
+std::string ServiceEastStarDedicatedUdpCheck();
 
 namespace
 {
@@ -209,6 +210,12 @@ void UpdateDedicatedTui(double now)
 	const bool active = presence && *g_pServerState == server_state_t::ss_active;
 	DispatchTuiInput(active);
 	UpdateTuiPassword(now, active ? presence : nullptr);
+	if (active)
+	{
+		const auto udp = ServiceEastStarDedicatedUdpCheck();
+		if (!udp.empty())
+			WriteTuiRecord("udp_probe\t" + udp);
+	}
 	if (!active)
 	{
 		if (lastSample != 0)

@@ -1,4 +1,4 @@
 FontFileTable
 {
-	"SimHei"	"fonts\\simhei.ttf"
+	"NotoSansSC-Bold"	"resource/NotoSansTC-Regular.vfont"
 }

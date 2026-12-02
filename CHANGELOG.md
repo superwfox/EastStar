@@ -5,6 +5,8 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Changed
+- 移除 EastStar 多人大厅「設定」下的「模组设置」按钮。
+- 简体兼容 Mod 使用 Noto Sans SC Bold 覆盖繁中模式的原版字体资源，欢迎弹窗和头衔输入框也共用该字库。
 - 游戏主菜单标题下方换用金属像素版 EastStar Banner，沿用现有透明 VGUI 材质和位置。
 - 服务器状态页按现有周期为所有登记服排入探测。连续三轮无有效回执后显示离线，并在恢复回执后重新显示在线。正常关服后直接显示离线。
 - 官网页面适配手机全宽视口。首页顶部安全区随滚动区段切换颜色。
@@ -20,6 +22,8 @@ All notable changes to EastStar will be documented in this file.
   - 首页通过底栏进入 Mod 列表，Mod 配置入口移至列表底栏。主菜单显示时注册手柄的 `BUTTON_START`（三条横线菜单键），离开主菜单时解除绑定。
 
 ### Added
+- EastStar 大厅的「自訂」新增「頭銜」。头衔随账号保存，下次连接时使用原生战队标签位显示，最多 15 个 UTF-8 字节。网络菜单保留收件匣。
+- Slim 专用服启动时检查一次公网 UDP，并在终端显示可达、未回执或无法检查。启动检查独立于官网定时巡检。
 - LTS 增加 `EastStarClient.exe` 和 `EastStar Client.lnk`。客户端入口使用提供的 EastStar 图标，并带上 EastStar 菜单和多实例参数。
 - 专用服 BAT 打开终端界面。日志支持鼠标滚轮和翻页键，ChatBar 支持 Tab 补全、以 `：` 开头广播聊天，以及通过 `/config` 修改当前端口的重启设置。启用后，最近 60 秒平均 TPS 降至配置目标的 90% 时预约重启，并由游戏 Mod 在局末发出公告、等结算完成后关服重启。
 - 专用服终端保留 Northstar 日志配色，状态栏右对齐，游戏进度使用对局或回合的实际计时。
@@ -44,6 +48,8 @@ All notable changes to EastStar will be documented in this file.
     - [`_menus.nut`](native/northstar-menu-v1.31.16.patch)：在 `OpenMenuWrapper` 打开 `InboxFrontMenu` 时记录 `PlayerRandomUnlock_GetTotal( GetUIPlayer() )`（在 `UICodeCallback_LevelInit` 重置状态），待玩家打开全部随机礼包并在 `CloseMenuWrapper` 关闭 `InboxFrontMenu`（打开前计数 `> 0` 且关闭时剩余 `== 0`）后触发一次 `NSEastStarSyncLocalInbox()`。
 
 ### Fixed
+- 游戏内服务器列表和加入请求采用官网的探测判定。连续三轮无有效回执后隐藏该服并立即拒绝新的加入请求，恢复回执后可重新加入。
+- LTS 安装包和新生成的 Slim 专服包不再附带启动时报错的 `DiscordRPC.dll`、`ranim.dll` 和 `serialized_io.dll`。
 - 主菜单在旧版界面资源缺少 `ServiceStatus` 或 `WhatsNew` 时继续完成初始化，后续底栏信号可以正常注册。
 - 补齐 [`eaststar_welcome.vmt`](native/northstar-menu-v1.31.16.patch) 的 VGUI 材质定义，使主菜单能引用现有的透明 Banner 贴图。
 - 欢迎弹窗使用与「啟用個人進度」相同的布局、插画和原生「确定」按钮。简体兼容 Mod 适配了原生公告的字号。
