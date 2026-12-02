@@ -40,12 +40,12 @@ void function EastStarTtdm_Begin()
 
 string function EastStarTtdm_Byte( int value )
 {
-	return format( "%02x", clampint( value, 0, 255 ) )
+	return format( "%02x", minint( maxint( value, 0 ), 255 ) )
 }
 
 string function EastStarTtdm_Word( int value )
 {
-	value = clampint( value, 0, 65535 )
+	value = minint( maxint( value, 0 ), 65535 )
 	return format( "%02x%02x", value & 255, value >> 8 )
 }
 

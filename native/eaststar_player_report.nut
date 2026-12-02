@@ -1,15 +1,22 @@
+#if CLIENT
+global function EastStarReport_FillCandidates
+global function EastStarReport_Send
+#endif
+
+#if SERVER
+global function EastStarReport_Init
+global function EastStarReport_Result
+#endif
+
 string function EastStarReport_Hex( string value )
 {
 	string result = ""
 	for ( int i = 0; i < value.len(); i++ )
-		result += format( "%02x", value[i] & 255 )
+		result += format( "%02x", expect int( value[i] ) & 255 )
 	return result
 }
 
 #if CLIENT
-global function EastStarReport_FillCandidates
-global function EastStarReport_Send
-
 void function EastStarReport_FillCandidates()
 {
 	foreach ( entity player in GetPlayerArray() )
@@ -27,9 +34,6 @@ void function EastStarReport_Send( string target, string reason )
 #endif
 
 #if SERVER
-global function EastStarReport_Init
-global function EastStarReport_Result
-
 void function EastStarReport_Init()
 {
 	AddClientCommandCallback( "eaststar_player_report", EastStarReport_Receive )
