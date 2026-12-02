@@ -131,7 +131,37 @@ index a9842ab..abc67f2 100644
  	#if NETWORK_INVITE
  		file.inviteFriendsToNetworkButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#INVITE_FRIENDS" )
  		file.lobbyButtons.append( file.inviteFriendsToNetworkButton )
-@@ -402,9 +416,11 @@ void function SetupComboButtonTest( var menu )
+@@ -377,16 +391,19 @@ void function SetupComboButtonTest( var menu )
+ 	#endif
+ 
+-	headerIndex++
+-	buttonIndex = 0
+-	file.storeHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MENU_HEADER_STORE" )
+-	SetComboButtonHeaderTint( GetMenu( "LobbyMenu" ), headerIndex, true )
+-	file.storeButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_STORE_BROWSE" )
+-	Hud_AddEventHandler( file.storeButton, UIE_CLICK, OnStoreButton_Activate )
+-	file.storeNewReleasesButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_STORE_NEW_RELEASES" )
+-	Hud_AddEventHandler( file.storeNewReleasesButton, UIE_CLICK, OnStoreNewReleasesButton_Activate )
+-	file.storeBundlesButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_STORE_BUNDLES" )
+-	Hud_AddEventHandler( file.storeBundlesButton, UIE_CLICK, OnStoreBundlesButton_Activate )
++	if ( !eastStarLobby )
++	{
++		headerIndex++
++		buttonIndex = 0
++		file.storeHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MENU_HEADER_STORE" )
++		SetComboButtonHeaderTint( GetMenu( "LobbyMenu" ), headerIndex, true )
++		file.storeButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_STORE_BROWSE" )
++		Hud_AddEventHandler( file.storeButton, UIE_CLICK, OnStoreButton_Activate )
++		file.storeNewReleasesButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_STORE_NEW_RELEASES" )
++		Hud_AddEventHandler( file.storeNewReleasesButton, UIE_CLICK, OnStoreNewReleasesButton_Activate )
++		file.storeBundlesButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_STORE_BUNDLES" )
++		Hud_AddEventHandler( file.storeBundlesButton, UIE_CLICK, OnStoreBundlesButton_Activate )
++	}
+ 
+ 	headerIndex++
+ 	buttonIndex = 0
+ 	file.settingsHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MENU_HEADER_SETTINGS" )
+@@ -402,9 +419,11 @@ void function SetupComboButtonTest( var menu )
  		var soundButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#VIDEO" )
  		Hud_AddEventHandler( soundButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "VideoMenu" ) ) )
  	#endif
@@ -146,6 +176,15 @@ index a9842ab..abc67f2 100644
  
  	comboStruct.navUpButtonDisabled = true
  	comboStruct.navDownButton = file.genUpButton
+@@ -671,7 +690,7 @@
+ 			ComboButton_SetNew( file.boostsButton, anyNewBoosts )
+ 		}
+ 
+-		// "Store"
++		if ( file.storeHeader != null )
+ 		{
+ 			bool storeIsNew = DLCStoreShouldBeMarkedAsNew()
+ 			RuiSetBool( Hud_GetRui( file.storeHeader ), "isNew", storeIsNew )
 diff --git a/mods/Northstar.Client/mod.json b/mods/Northstar.Client/mod.json
 index 4b713ba..b08c75f 100644
 --- a/mods/Northstar.Client/mod.json

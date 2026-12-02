@@ -252,3 +252,34 @@ index fad2dd9..93929e9 100644
    '';
  
    meta = {
+diff --git a/launcher/primedev/primelauncher/CMakeLists.txt b/launcher/primedev/primelauncher/CMakeLists.txt
+--- a/launcher/primedev/primelauncher/CMakeLists.txt
++++ b/launcher/primedev/primelauncher/CMakeLists.txt
+@@ -3,3 +3,3 @@
+-add_executable(NorthstarLauncher "main.cpp" "resources.rc")
++add_executable(NorthstarLauncher "main.cpp" "resources.rc" "dpi.rc")
+ add_executable(EastStarClient WIN32 "eaststar_client.cpp" "resources.rc")
+ target_link_libraries(EastStarClient PRIVATE user32.lib)
+diff --git a/launcher/primedev/primelauncher/dpi.rc b/launcher/primedev/primelauncher/dpi.rc
+new file mode 100644
+--- /dev/null
++++ b/launcher/primedev/primelauncher/dpi.rc
+@@ -0,0 +1,3 @@
++#include "winres.h"
++
++CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "dpi.manifest"
+diff --git a/launcher/primedev/primelauncher/dpi.manifest b/launcher/primedev/primelauncher/dpi.manifest
+new file mode 100644
+--- /dev/null
++++ b/launcher/primedev/primelauncher/dpi.manifest
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <assemblyIdentity type="win32" name="EastStar.NorthstarLauncher" version="1.0.0.0" />
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
++      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
++    </windowsSettings>
++  </application>
++</assembly>

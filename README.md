@@ -23,6 +23,8 @@ Titanfall 2/
 
 `EastStar` 文件夹与 `Titanfall2.exe` 同级。双击子目录中的 `EastStar Client.exe` 启动游戏。
 
+在 Windows 上，如果游戏目录已安装 Northstar v1.31.16 提供的 `bin/x64_retail/wsock32.dll`，同一个入口会使用 `Titanfall2.exe` 加载 EastStar，方便按进程识别游戏的加速器接管流量。该组件需单独安装。仅安装 EastStar LTS 时，入口使用随包附带的 `NorthstarLauncher.exe`。[Northstar v1.31.16 发布包](https://github.com/R2Northstar/Northstar/releases/tag/v1.31.16)
+
 退出游戏和专用服后，可直接覆盖更新 `EastStar` 子目录。旧版文件仍散放在游戏根目录，或旧安装包留下了白图标的快捷方式时，先运行新版 `sweep.bat`。脚本会列出旧启动组件和实验目录，输入 Y 后移至游戏目录旁的 `EastStar-Sweep-*` 备份。恢复时按备份中的相对路径移回即可。原版游戏文件及旧 `R2Northstar` 中的 Mod 和插件会原地保留，脚本会列出 Mod 和插件的迁移命令。
 
 ## 运行专用服
