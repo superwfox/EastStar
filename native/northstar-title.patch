@@ -84,7 +84,7 @@ diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut b/mods
 index a9842ab..abc67f2 100644
 --- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
 +++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
-@@ -293,6 +293,11 @@ void function SetupComboButtonTest( var menu )
+@@ -293,9 +293,16 @@ void function SetupComboButtonTest( var menu )
  	ComboStruct comboStruct = ComboButtons_Create( menu )
  	file.lobbyComboStruct = comboStruct
  
@@ -96,7 +96,12 @@ index a9842ab..abc67f2 100644
  	int headerIndex = 0
  	int buttonIndex = 0
  	file.playHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MENU_HEADER_PLAY" )
-@@ -340,6 +345,12 @@ void function SetupComboButtonTest( var menu )
++	if ( eastStarLobby )
++		SetComboButtonHeaderTint( menu, headerIndex, true )
+ 
+ 	#if VANILLA
+ 		file.findGameButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_FIND_GAME" )
+@@ -340,6 +347,12 @@ void function SetupComboButtonTest( var menu )
  	Hud_AddEventHandler( titanButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "EditTitanLoadoutsMenu" ) ) )
  	file.boostsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_BOOSTS" )
  	Hud_AddEventHandler( file.boostsButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "BurnCardMenu" ) ) )
@@ -109,7 +114,7 @@ index a9842ab..abc67f2 100644
  
  	headerIndex++
  	buttonIndex = 0
-@@ -364,12 +375,15 @@ void function SetupComboButtonTest( var menu )
+@@ -364,12 +377,15 @@ void function SetupComboButtonTest( var menu )
  	file.inboxButton = networksInbox
  	file.lobbyButtons.append( networksInbox )
  	Hud_AddEventHandler( networksInbox, UIE_CLICK, OnInboxButton_Activate )
@@ -131,7 +136,7 @@ index a9842ab..abc67f2 100644
  	#if NETWORK_INVITE
  		file.inviteFriendsToNetworkButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#INVITE_FRIENDS" )
  		file.lobbyButtons.append( file.inviteFriendsToNetworkButton )
-@@ -377,16 +391,19 @@ void function SetupComboButtonTest( var menu )
+@@ -377,16 +393,19 @@ void function SetupComboButtonTest( var menu )
  	#endif
  
 -	headerIndex++
@@ -161,7 +166,7 @@ index a9842ab..abc67f2 100644
  	headerIndex++
  	buttonIndex = 0
  	file.settingsHeader = AddComboButtonHeader( comboStruct, headerIndex, "#MENU_HEADER_SETTINGS" )
-@@ -402,9 +419,11 @@ void function SetupComboButtonTest( var menu )
+@@ -402,9 +421,11 @@ void function SetupComboButtonTest( var menu )
  		var soundButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#VIDEO" )
  		Hud_AddEventHandler( soundButton, UIE_CLICK, AdvanceMenuEventHandler( GetMenu( "VideoMenu" ) ) )
  	#endif
@@ -176,7 +181,7 @@ index a9842ab..abc67f2 100644
  
  	comboStruct.navUpButtonDisabled = true
  	comboStruct.navDownButton = file.genUpButton
-@@ -671,7 +690,7 @@
+@@ -671,7 +692,7 @@
  			ComboButton_SetNew( file.boostsButton, anyNewBoosts )
  		}
  

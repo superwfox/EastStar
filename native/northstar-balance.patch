@@ -1,0 +1,21 @@
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
+@@ -324,6 +324,17 @@
+ 	TitanDamage titanDamage
+ 	if ( entIsPlayer )
+ 	{
++		#if SERVER && MP && !LOBBY
++			int healthBeforeDamage = ent.GetHealth()
++		#endif
+ 		PlayerTookDamage( ent, damageInfo, attacker, inflictor, damageSourceId, titanDamage )
++		#if SERVER && MP && !LOBBY
++			if ( entIsTitan && attackerIsPlayer && !( DamageInfo_GetCustomDamageType( damageInfo ) & DF_DOOMED_HEALTH_LOSS ) )
++			{
++				float remainingHealth = max( 0.0, ent.GetHealth() - max( 0.0, DamageInfo_GetDamage( damageInfo ) ) )
++				float healthDamage = max( 0.0, healthBeforeDamage - remainingHealth )
++				EastStarBalance_RecordDamage( attacker, ent, healthDamage + max( 0.0, float( titanDamage.shieldDamage ) ) )
++			}
++		#endif
+ 		if ( DamageInfo_GetDamage( damageInfo ) == 0 && entIsTitan )
+ 		{

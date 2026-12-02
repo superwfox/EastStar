@@ -549,16 +549,17 @@ ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target
 namespace
 {
 std::vector<std::string> eastStarReportCandidates;
+constexpr std::string_view fullwidthBang = "\xEF\xBC\x81";
 
-void ReportCommand(const CCommand& args)
+void SubmitReportCommand(const CCommand& args, int playerArg)
 {
-	if (args.ArgC() < 3)
+	if (args.ArgC() <= playerArg + 1)
 	{
 		spdlog::info("Usage: !report <player> <reason>. Press Tab to complete a player name.");
 		return;
 	}
-	std::string reason = args.Arg(2);
-	for (int i = 3; i < args.ArgC(); i++)
+	std::string reason = args.Arg(playerArg + 1);
+	for (int i = playerArg + 2; i < args.ArgC(); i++)
 	{
 		reason += ' ';
 		reason += args.Arg(i);
@@ -568,16 +569,42 @@ void ReportCommand(const CCommand& args)
 		spdlog::info("Enter a sentence explaining the report (5-200 UTF-8 bytes).");
 		return;
 	}
-	if (g_pSquirrel[ScriptContext::CLIENT]->Call("EastStarReport_Send", args.Arg(1), reason) == SQRESULT_ERROR)
+	if (g_pSquirrel[ScriptContext::CLIENT]->Call("EastStarReport_Send", args.Arg(playerArg), reason) == SQRESULT_ERROR)
 		spdlog::info("Use !report in an active EastStar match with reporting enabled.");
+}
+
+void ReportCommand(const CCommand& args)
+{
+	SubmitReportCommand(args, 1);
+}
+
+void SwitchCommand(const CCommand&)
+{
+	if (g_pSquirrel[ScriptContext::CLIENT]->Call("EastStarSwitch_Send") == SQRESULT_ERROR)
+		spdlog::info("Use !switch in an active EastStar match.");
+}
+
+void SpacedBangCommand(const CCommand& args)
+{
+	if (args.ArgC() > 1 && !_stricmp(args.Arg(1), "report"))
+		SubmitReportCommand(args, 2);
+	else if (args.ArgC() > 1 && !_stricmp(args.Arg(1), "switch"))
+		SwitchCommand(args);
 }
 
 int CompleteReportPlayer(const char* partial, char commands[COMMAND_COMPLETION_MAXITEMS][COMMAND_COMPLETION_ITEM_LENGTH])
 {
-	std::string_view name = partial;
-	if (!name.starts_with("!report "))
+	const std::string_view input = partial;
+	const size_t prefixLength = input.starts_with(fullwidthBang) ? fullwidthBang.size() : (input.starts_with('!') ? 1 : 0);
+	if (!prefixLength)
 		return 0;
-	name.remove_prefix(8);
+	const size_t commandStart = input.find_first_not_of(" \t", prefixLength);
+	if (commandStart == std::string_view::npos || !input.substr(commandStart).starts_with("report "))
+		return 0;
+	const auto prefix = input.substr(0, commandStart + sizeof("report ") - 1);
+	std::string_view name = input.substr(prefix.size());
+	while (name.starts_with(' '))
+		name.remove_prefix(1);
 	if (name.starts_with('"'))
 		name.remove_prefix(1);
 	eastStarReportCandidates.clear();
@@ -587,7 +614,7 @@ int CompleteReportPlayer(const char* partial, char commands[COMMAND_COMPLETION_M
 	{
 		if (candidate.size() < name.size() || _strnicmp(candidate.c_str(), name.data(), name.size()))
 			continue;
-		const std::string suggestion = "!report \"" + candidate + "\" ";
+		const std::string suggestion = std::string(prefix) + '"' + candidate + "\" ";
 		if (suggestion.size() < COMMAND_COMPLETION_ITEM_LENGTH)
 			std::memcpy(commands[count++], suggestion.c_str(), suggestion.size() + 1);
 		if (count == COMMAND_COMPLETION_MAXITEMS)
@@ -609,6 +636,12 @@ ON_DLL_LOAD_CLIENT_RELIESON("client.dll", EastStarReportCommand, ClientSquirrel,
 {
 	RegisterConCommand("!report", ReportCommand, "Report a player in the current EastStar match.",
 		FCVAR_CLIENTDLL, CompleteReportPlayer);
+	RegisterConCommand("\xEF\xBC\x81" "report", ReportCommand, "Report a player in the current EastStar match.",
+		FCVAR_CLIENTDLL, CompleteReportPlayer);
+	RegisterConCommand("!switch", SwitchCommand, "Switch teams in the current EastStar match.", FCVAR_CLIENTDLL);
+	RegisterConCommand("\xEF\xBC\x81" "switch", SwitchCommand, "Switch teams in the current EastStar match.", FCVAR_CLIENTDLL);
+	RegisterConCommand("!", SpacedBangCommand, "Run an EastStar chat command.", FCVAR_CLIENTDLL, CompleteReportPlayer);
+	RegisterConCommand("\xEF\xBC\x81", SpacedBangCommand, "Run an EastStar chat command.", FCVAR_CLIENTDLL, CompleteReportPlayer);
 }
 
 ADD_SQFUNC("string", NSEastStarTtdmMatchId, "", "", ScriptContext::SERVER)

@@ -5,6 +5,8 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Changed
+- 举报用法和处理反馈改为聊天消息。`report` 和 `switch` 同时支持半角 `!` 与全角 `！` 前缀。
+- EastStar 多人大厅「開始遊戲」沿用原商店的金色标题。
 - `EastStar Client.exe` 检测到已安装的 Northstar 原版启动组件时，直接在 `Titanfall2.exe` 中加载 EastStar 配置。
 - 移除 EastStar 多人大厅的「商店」及其三个子入口。
 - 移除 EastStar 多人大厅「設定」下的「模组设置」按钮。
@@ -24,6 +26,9 @@ All notable changes to EastStar will be documented in this file.
   - 首页通过底栏进入 Mod 列表，Mod 配置入口移至列表底栏。主菜单显示时注册手柄的 `BUTTON_START`（三条横线菜单键），离开主菜单时解除绑定。
 
 ### Added
+- 专用服 `/config` 新增默认开启的「挂机检测」。对局中存活玩家的视角 Pitch 连续 100 秒不变后，每 5 秒收到一次私人聊天提醒，四次提醒后仍无变化会被移出服务器。
+- 专用服 `/config` 新增默认开启的「自由换边」。双队 PvP 可用 `!switch` 换边，满房时按当局 K/D 与对面最低者交换。
+- 专用服 `/config` 新增默认开启的「对局平衡」。泰坦争斗按上一局加权输出减去承伤的净贡献排名，在下一局开场前蛇形分队。承伤扣分系数和危险窗口触发伤害可配置。
 - EastStar 大厅的「自訂」新增「頭銜」。头衔随账号保存，下次连接时使用原生战队标签位显示，最多 15 个 UTF-8 字节。网络菜单保留收件匣。
 - Slim 专用服启动时检查一次公网 UDP，并在终端显示可达、未回执或无法检查。启动检查独立于官网定时巡检。
 - LTS 增加 `EastStarClient.exe` 和 `EastStar Client.lnk`。客户端入口使用提供的 EastStar 图标，并带上 EastStar 菜单和多实例参数。

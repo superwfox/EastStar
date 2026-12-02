@@ -42,15 +42,14 @@ void function EastStarReport_Init()
 
 void function EastStarReport_Message( entity player, string title, string message )
 {
-	NSSendAnnouncementMessageToPlayer( player, title, message, <1, 0.8, 0.3>, 100, ANNOUNCEMENT_STYLE_BIG )
+	Chat_ServerPrivateMessage( player, title + "：" + message, false )
 }
 
 void function EastStarReport_Remind()
 {
 	if ( !GetConVarBool( "ns_eaststar_enabled" ) || !GetConVarBool( "ns_eaststar_report" ) )
 		return
-	foreach ( entity player in GetPlayerArray() )
-		EastStarReport_Message( player, "对局举报", "控制台：!report <玩家名> <原因>，按 Tab 补全玩家名" )
+	Chat_ServerBroadcast( "对局举报：在控制台输入 !report 或 ！report，再输入玩家名和原因。按 Tab 补全玩家名。" )
 }
 
 bool function EastStarReport_Receive( entity reporter, array<string> args )

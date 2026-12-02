@@ -13,14 +13,22 @@ using System.Threading;
 
 public sealed class EastStarDedicatedTui
 {
-    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled" };
-    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码" };
-    private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat" };
+    private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled",
+        "team_balance", "team_switch", "afk", "balance_received_penalty", "balance_danger_min_damage" };
+    private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码",
+        "对局平衡", "自由换边", "挂机检测", "承伤扣分系数", "危险窗口伤害阈值" };
+    private static readonly int[] ConfigOrder = Enumerable.Range(0, ConfigLabels.Length)
+        .OrderByDescending(index => ConfigLabels[index].Length).ToArray();
+    private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat", "",
+        "ns_eaststar_team_balance", "ns_eaststar_team_switch", "ns_eaststar_afk", "ns_eaststar_balance_received_penalty", "ns_eaststar_balance_danger_min_damage" };
     private const int PasswordOption = 5;
+    private const int FirstBalanceNumber = 9;
+    private const int BalanceNumberLength = 16;
     private const int PasswordCharacterLimit = 32;
     private const string PasswordCommand = "/password";
     private const string PasswordSetting = "password_dpapi";
-    private readonly bool[] config = { true, true, true, false, true, false };
+    private readonly bool[] config = { true, true, true, false, true, false, true, true, true };
+    private readonly string[] balanceNumbers = { "1.0", "0" };
     private bool restartOnLowTps { get { return config[0]; } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
     private const string ChatPrefix = "\uff1a";
@@ -65,6 +73,7 @@ public sealed class EastStarDedicatedTui
     private bool restartPending;
     private bool configOpen;
     private bool passwordEditing;
+    private bool balanceEditing;
     private bool passwordManaged;
     private bool hasLegacyPassword;
     private string protectedPassword = "";
@@ -129,7 +138,12 @@ public sealed class EastStarDedicatedTui
                 if (parts[0] == PasswordSetting)
                     protectedPassword = parts[1];
                 int index = Array.IndexOf(ConfigKeys, parts[0]);
-                if (index >= 0 && (parts[1] == "0" || parts[1] == "1"))
+                if (index >= FirstBalanceNumber)
+                {
+                    if (IsBalanceNumber(parts[1]))
+                        balanceNumbers[index - FirstBalanceNumber] = parts[1];
+                }
+                else if (index >= 0 && (parts[1] == "0" || parts[1] == "1"))
                 {
                     config[index] = parts[1] == "1";
                     if (index == PasswordOption)
@@ -157,7 +171,8 @@ public sealed class EastStarDedicatedTui
         {
             start.Arguments = "-dedicated -multiple -eaststar-tui -port " + port.ToString(CultureInfo.InvariantCulture);
             for (int index = 1; index < ConfigCommands.Length; index++)
-                start.Arguments += " +" + ConfigCommands[index] + " " + (config[index] ? "1" : "0");
+                if (ConfigCommands[index].Length > 0)
+                    start.Arguments += " +" + ConfigCommands[index] + " " + ConfigValue(index);
             start.EnvironmentVariables["EASTSTAR_TUI_PASSWORD"] = passwordManaged ? PasswordMode(config[PasswordOption], passwordHex) : "legacy";
             active = stopping = restart = restartPending = restored = false;
             targetTps = 0;
@@ -327,8 +342,16 @@ public sealed class EastStarDedicatedTui
 
     private void ToggleConfig(StreamWriter stdin)
     {
-        bool enabled = !config[configSelection];
-        if (configSelection == PasswordOption)
+        int option = ConfigOrder[configSelection];
+        if (option >= FirstBalanceNumber)
+        {
+            balanceEditing = true;
+            input = ConfigValue(option);
+            caret = input.Length;
+            return;
+        }
+        bool enabled = !config[option];
+        if (option == PasswordOption)
         {
             if (enabled && passwordHex.Length == 0 && !hasLegacyPassword)
                 OpenPasswordPrompt();
@@ -336,11 +359,11 @@ public sealed class EastStarDedicatedTui
                 ApplyPassword(stdin, enabled, passwordHex, protectedPassword);
             return;
         }
-        if (!SaveConfig(configSelection, enabled, passwordManaged, protectedPassword))
+        if (!SaveConfig(option, enabled, passwordManaged, protectedPassword))
             return;
-        config[configSelection] = enabled;
-        if (configSelection != 0)
-            Send(stdin, ConfigCommands[configSelection] + " " + (enabled ? "1" : "0"));
+        config[option] = enabled;
+        if (option != 0)
+            Send(stdin, ConfigCommands[option] + " " + (enabled ? "1" : "0"));
         if (!restartOnLowTps && restartPending && Send(stdin, Protocol + "restart_cancel"))
         {
             restartPending = false;
@@ -355,7 +378,7 @@ public sealed class EastStarDedicatedTui
         for (int index = 0; index < ConfigKeys.Length; index++)
         {
             if (index != PasswordOption || managePassword)
-                settings.Add(ConfigKeys[index] + "=" + ((index == changed ? enabled : config[index]) ? "1" : "0"));
+                settings.Add(ConfigKeys[index] + "=" + (index == changed ? (enabled ? "1" : "0") : ConfigValue(index)));
         }
         if (encrypted.Length > 0)
             settings.Add(PasswordSetting + "=" + encrypted);
@@ -379,6 +402,42 @@ public sealed class EastStarDedicatedTui
             return false;
         }
         return true;
+    }
+
+    private string ConfigValue(int index)
+    {
+        if (index >= FirstBalanceNumber)
+            return balanceNumbers[index - FirstBalanceNumber];
+        return config[index] ? "1" : "0";
+    }
+
+    private static bool IsBalanceNumber(string value)
+    {
+        double parsed;
+        return value.Length <= BalanceNumberLength && ReadNumber(value, out parsed) && parsed >= 0;
+    }
+
+    private void SubmitBalanceNumber(StreamWriter stdin)
+    {
+        string value = input.Trim();
+        if (!IsBalanceNumber(value))
+        {
+            AddLine("请输入非负数字，小数点用 .");
+            return;
+        }
+        int option = ConfigOrder[configSelection];
+        int index = option - FirstBalanceNumber;
+        string old = balanceNumbers[index];
+        balanceNumbers[index] = value;
+        if (!SaveConfig(-1, false, passwordManaged, protectedPassword))
+        {
+            balanceNumbers[index] = old;
+            return;
+        }
+        Send(stdin, ConfigCommands[option] + " " + value);
+        balanceEditing = false;
+        input = "";
+        caret = 0;
     }
 
     private static string EncodePassword(byte[] bytes)
@@ -514,19 +573,19 @@ public sealed class EastStarDedicatedTui
         }
         if (stopping)
             return;
-        if (configOpen && !passwordEditing)
+        if (configOpen && !passwordEditing && !balanceEditing)
         {
             if (key.Key == ConsoleKey.Escape)
                 configOpen = false;
             else if (key.Key == ConsoleKey.UpArrow)
-                configSelection = (configSelection + ConfigKeys.Length - 1) % ConfigKeys.Length;
+                configSelection = (configSelection + ConfigOrder.Length - 1) % ConfigOrder.Length;
             else if (key.Key == ConsoleKey.DownArrow)
-                configSelection = (configSelection + 1) % ConfigKeys.Length;
+                configSelection = (configSelection + 1) % ConfigOrder.Length;
             else if (key.Key == ConsoleKey.Enter || key.Key == ConsoleKey.Spacebar)
                 ToggleConfig(stdin);
             return;
         }
-        if (key.Key == ConsoleKey.Tab && !passwordEditing)
+        if (key.Key == ConsoleKey.Tab && !passwordEditing && !balanceEditing)
         {
             CompleteCommand((key.Modifiers & ConsoleModifiers.Shift) != 0);
             return;
@@ -538,6 +597,11 @@ public sealed class EastStarDedicatedTui
                 if (passwordEditing)
                 {
                     SubmitPassword(stdin);
+                    break;
+                }
+                if (balanceEditing)
+                {
+                    SubmitBalanceNumber(stdin);
                     break;
                 }
                 string line = input.Trim();
@@ -559,7 +623,7 @@ public sealed class EastStarDedicatedTui
                 input = "";
                 caret = scroll = 0;
                 break;
-            case ConsoleKey.Escape: passwordEditing = false; input = ""; caret = 0; break;
+            case ConsoleKey.Escape: passwordEditing = balanceEditing = false; input = ""; caret = 0; break;
             case ConsoleKey.LeftArrow: caret = Math.Max(0, caret - 1); break;
             case ConsoleKey.RightArrow: caret = Math.Min(input.Length, caret + 1); break;
             case ConsoleKey.Home: caret = 0; break;
@@ -571,7 +635,12 @@ public sealed class EastStarDedicatedTui
                 if (caret < input.Length) input = input.Remove(caret, 1);
                 break;
             default:
-                if (!passwordEditing && key.KeyChar == ' ' && caret == input.Length &&
+                if (balanceEditing)
+                {
+                    if ((key.KeyChar >= '0' && key.KeyChar <= '9' || key.KeyChar == '.') && input.Length < BalanceNumberLength)
+                        input = input.Insert(caret++, key.KeyChar.ToString());
+                }
+                else if (!passwordEditing && key.KeyChar == ' ' && caret == input.Length &&
                     input.Equals(PasswordCommand, StringComparison.OrdinalIgnoreCase))
                     OpenPasswordPrompt();
                 else if (!char.IsControl(key.KeyChar) && input.Length < (passwordEditing ? 128 : 1024))
@@ -645,10 +714,12 @@ public sealed class EastStarDedicatedTui
             int first = Math.Max(0, configSelection - configRows + 2);
             for (int row = 0; row < configRows - 1; row++)
             {
-                int option = first + row;
-                string state = Fit(config[option] ? "[开启]" : "[关闭]", configWidth);
+                int position = first + row;
+                int option = ConfigOrder[position];
+                string value = option >= FirstBalanceNumber ? ConfigValue(option) : (config[option] ? "开启" : "关闭");
+                string state = Fit("[" + value + "]", configWidth);
                 int stateColumn = configWidth - Width(state);
-                string label = Fit((option == configSelection ? "› " : "  ") + ConfigLabels[option],
+                string label = Fit((position == configSelection ? "› " : "  ") + ConfigLabels[option],
                     Math.Max(0, stateColumn - 2));
                 string help = option == PasswordOption ? "  （使用 /password 设置密码）" : "";
                 DrawRow(top + logHeight + 1 + row, label + new string(' ', stateColumn - Width(label)) + state + help, cells);
@@ -666,7 +737,7 @@ public sealed class EastStarDedicatedTui
         }
 
         string hint = stopping ? "正在关服…" : passwordEditing ? "Enter 保存并启用 · Esc 取消" :
-            configOpen ? "↑↓ 选择 · Enter 切换 · Esc 返回" :
+            balanceEditing ? "Enter 保存 · Esc 取消" : configOpen ? "↑↓ 选择 · Enter 切换或编辑 · Esc 返回" :
             input.Length > 0 && !input.StartsWith(ChatPrefix, StringComparison.Ordinal) ? "按 Tab 补全命令" : "";
         string prompt = passwordEditing && cells >= 8 ? "密码> " : "> ";
         int promptWidth = Width(prompt);
@@ -694,7 +765,7 @@ public sealed class EastStarDedicatedTui
         DrawRow(top + height - 1, FormatStatusRow(cells), cells);
         Console.ResetColor();
         Console.SetCursorPosition(promptWidth + Width(shown.Substring(start, caret - start)), inputRow);
-        Console.CursorVisible = !configOpen || passwordEditing;
+        Console.CursorVisible = !configOpen || passwordEditing || balanceEditing;
     }
 
     private string FormatStatusRow(int cells)
@@ -725,7 +796,7 @@ public sealed class EastStarDedicatedTui
     private int ConfigRows(int height)
     {
         int available = height - FooterRows(height) - 1;
-        return configOpen && available >= 2 ? Math.Min(ConfigKeys.Length + 1, available) : 0;
+        return configOpen && available >= 2 ? Math.Min(ConfigOrder.Length + 1, available) : 0;
     }
 
     private static void DrawRow(int row, string text, int cells)

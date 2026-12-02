@@ -285,6 +285,20 @@ std::string EastStarDedicatedPassword(std::string_view legacy)
 	return IsDedicatedServer() && DedicatedTuiEnabled() ? ResolveTuiPassword(legacy) : std::string(legacy);
 }
 
+ADD_SQFUNC("string", NSEastStarSwapBalanceRanks, "string ranks", "", ScriptContext::SERVER)
+{
+	// The server VM is recreated between maps. Keep only the last completed match in memory.
+	static std::string previous;
+	auto* squirrel = g_pSquirrel[context];
+	std::string ranks = squirrel->getstring(sqvm, 1);
+	if (IsDedicatedServer() && ranks.size() <= 4096)
+		previous.swap(ranks);
+	else
+		ranks.clear();
+	squirrel->pushstring(sqvm, ranks.c_str());
+	return SQRESULT_NOTNULL;
+}
+
 ADD_SQFUNC("void", NSEastStarTuiMatchClock, "float elapsed, float duration", "", ScriptContext::SERVER)
 {
 	if (!DedicatedTuiEnabled())

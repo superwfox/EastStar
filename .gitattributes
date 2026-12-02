@@ -3,3 +3,5 @@ native/northstar-menu-v1.31.16.patch -text whitespace=-space-before-tab,-blank-a
 native/northstar-install-v1.31.16.patch -text
 native/northstar-status-probe.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-title.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-balance.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-team-switch.patch -text whitespace=-space-before-tab,-blank-at-eol

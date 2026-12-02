@@ -59,7 +59,8 @@ if (sourceCache) {
 }
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
 for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
-  'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch']) {
+  'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch',
+  'northstar-balance.patch', 'northstar-team-switch.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {
@@ -71,6 +72,32 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar-install.h'), join(target, 'launcher', 'primedev', 'config', 'eaststar-install.h'));
   const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
   copyFileSync(join(root, 'native', 'eaststar_dedicated_restart.nut'), join(serverScripts, 'eaststar_dedicated_restart.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_team_balance.nut'), join(serverScripts, 'eaststar_team_balance.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_team_switch.nut'), join(serverScripts, 'eaststar_team_switch.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_afk.nut'), join(serverScripts, 'eaststar_afk.nut'));
+  const serverManifest = join(target, 'mods', 'Northstar.CustomServers', 'mod.json');
+  const serverMod = JSON.parse(readFileSync(serverManifest, 'utf8'));
+  serverMod.ConVars.push(
+    { Name: 'ns_eaststar_team_balance', DefaultValue: '1' },
+    { Name: 'ns_eaststar_balance_received_penalty', DefaultValue: '1.0' },
+    { Name: 'ns_eaststar_balance_danger_min_damage', DefaultValue: '0' },
+    { Name: 'ns_eaststar_team_switch', DefaultValue: '1' },
+    { Name: 'ns_eaststar_afk', DefaultValue: '1' }
+  );
+  serverMod.Scripts.push({
+    Path: 'eaststar_team_balance.nut',
+    RunOn: 'SERVER && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarBalance_Init' }
+  }, {
+    Path: 'eaststar_team_switch.nut',
+    RunOn: '( CLIENT || SERVER ) && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarSwitch_Init' }
+  }, {
+    Path: 'eaststar_afk.nut',
+    RunOn: 'SERVER && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarAfk_Init' }
+  });
+  writeFileSync(serverManifest, JSON.stringify(serverMod, null, '\t') + '\n');
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
   mkdirSync(vguiDir, { recursive: true });
   copyFileSync(join(root, 'native', 'eaststar_welcome.vtf'), join(vguiDir, 'eaststar_welcome.vtf'));
