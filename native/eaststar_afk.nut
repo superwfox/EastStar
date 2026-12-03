@@ -3,6 +3,7 @@ global function EastStarAfk_Init
 const float EASTSTAR_AFK_IDLE_SECONDS = 100.0
 const float EASTSTAR_AFK_WARNING_SECONDS = 5.0
 const int EASTSTAR_AFK_WARNING_COUNT = 4
+const int EASTSTAR_AFK_MIN_PLAYERS = 4
 
 struct EastStarAfkState
 {
@@ -30,6 +31,11 @@ void function EastStarAfk_Forget( entity player )
 		delete file.players[player]
 }
 
+bool function EastStarAfk_IsParticipant( entity player )
+{
+	return !player.IsBot() && !IsPrivateMatchSpectator( player )
+}
+
 void function EastStarAfk_Monitor()
 {
 	while ( true )
@@ -41,21 +47,43 @@ void function EastStarAfk_Monitor()
 			continue
 		}
 
-		float now = Time()
-		foreach ( entity player in GetPlayerArray() )
+		array<entity> players = GetPlayerArray()
+		int playerCount = 0
+		foreach ( entity player in players )
 		{
-			if ( !IsAlive( player ) || player.IsBot() || IsPrivateMatchSpectator( player ) )
+			if ( EastStarAfk_IsParticipant( player ) )
+				playerCount++
+		}
+		if ( playerCount < EASTSTAR_AFK_MIN_PLAYERS )
+		{
+			file.players.clear()
+			wait 0.5
+			continue
+		}
+
+		float now = Time()
+		foreach ( entity player in players )
+		{
+			if ( !IsAlive( player ) || !EastStarAfk_IsParticipant( player ) )
 			{
 				EastStarAfk_Forget( player )
 				continue
 			}
-			EastStarAfk_Check( player, now )
+			if ( EastStarAfk_Check( player, now ) )
+			{
+				playerCount--
+				if ( playerCount < EASTSTAR_AFK_MIN_PLAYERS )
+				{
+					file.players.clear()
+					break
+				}
+			}
 		}
 		WaitFrame()
 	}
 }
 
-void function EastStarAfk_Check( entity player, float now )
+bool function EastStarAfk_Check( entity player, float now )
 {
 	float pitch = player.EyeAngles().x
 	if ( !( player in file.players ) || file.players[player].pitch != pitch )
@@ -64,18 +92,18 @@ void function EastStarAfk_Check( entity player, float now )
 		active.pitch = pitch
 		active.nextActionAt = now + EASTSTAR_AFK_IDLE_SECONDS
 		file.players[player] <- active
-		return
+		return false
 	}
 
 	EastStarAfkState state = file.players[player]
 	if ( now < state.nextActionAt )
-		return
+		return false
 
 	if ( state.warnings == EASTSTAR_AFK_WARNING_COUNT )
 	{
 		EastStarAfk_Forget( player )
 		NSDisconnectPlayer( player, "挂机检测：长时间未上下移动视角。" )
-		return
+		return true
 	}
 
 	state.warnings++
@@ -84,4 +112,5 @@ void function EastStarAfk_Check( entity player, float now )
 	int seconds = ( EASTSTAR_AFK_WARNING_COUNT - state.warnings + 1 ) * int( EASTSTAR_AFK_WARNING_SECONDS )
 	Chat_ServerPrivateMessage( player, format( "挂机提醒 %d/%d：请上下移动视角，否则 %d 秒后将被移出服务器。",
 		state.warnings, EASTSTAR_AFK_WARNING_COUNT, seconds ), false )
+	return false
 }
