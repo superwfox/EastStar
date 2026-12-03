@@ -34,7 +34,7 @@ function isolatedDatabase({ before } = {}) {
   } };
 }
 
-test('scheduled probes require authorization and take a server offline after three missed rounds', async t => {
+test('scheduled probes take a server offline after three dispatched rounds without a reply', async t => {
   const initialSlot = Date.UTC(2026, 11, 1, 8);
   const interval = 300000;
   t.mock.timers.enable({ apis: ['Date'], now: initialSlot });
@@ -103,24 +103,31 @@ test('scheduled probes require authorization and take a server offline after thr
   assert.ok(reachable.lastProbedAt && reachable.lastReachableAt);
   assert.equal(reachable.challenge, undefined);
 
-  for (let round = 1; round <= 3; round++) {
+  let lastProbedAt = reachable.lastProbedAt;
+  for (let round = 1; round <= 5; round++) {
     const slot = initialSlot + round * interval;
     t.mock.timers.setTime(slot);
     await scheduleServerProbes({ scheduledTime: slot }, env);
     await scheduleServerProbes({ scheduledTime: slot }, env);
-    if (round < 3) {
+    // Round 2 is claimed without a send acknowledgment. Round 3 is never claimed.
+    const dispatched = round === 1 || round > 3;
+    if (round !== 3) {
       const { jobs: expected } = await jobs();
       assert.equal(expected.length, 1);
       assert.equal((await jobs()).jobs.length, 0);
-      if (round === 1) {
-        await request('/server/status-probe/sent', { method: 'POST', headers: runner,
+      if (dispatched) {
+        const response = await request('/server/status-probe/sent', { method: 'POST', headers: runner,
           body: JSON.stringify({ challenges: [expected[0].challenge] }) });
+        assert.equal(response.status, 200);
+        lastProbedAt = now();
       }
     }
     assert.equal((await state()).online, true);
     t.mock.timers.setTime(slot + 120000);
-    assert.equal((await state()).online, round < 3);
-    assert.deepEqual(await gameList(), round < 3 ? [id] : []);
+    const result = await state();
+    assert.equal(result.lastProbedAt, lastProbedAt);
+    assert.equal(result.online, round < 5);
+    assert.deepEqual(await gameList(), round < 5 ? [id] : []);
   }
   const unreachable = await state();
   assert.equal(unreachable.reachability, 'no_response');
@@ -138,6 +145,8 @@ test('scheduled probes require authorization and take a server offline after thr
   const stale = await state();
   assert.equal(stale.reachability, 'stale');
   assert.equal(stale.online, false);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM server_status_probes WHERE dispatched_at IS NULL AND confirmed_at IS NULL AND scheduled_at < ?')
+    .get(Math.floor(later / 1000)).count, 0);
   const [recovery] = (await jobs()).jobs;
   assert.equal((await request('/server/status-probe/confirm?challenge=' + recovery.challenge,
     { method: 'POST', headers: server })).status, 200);
@@ -149,62 +158,6 @@ test('scheduled probes require authorization and take a server offline after thr
   assert.equal((await state()).runtime, 'stopped');
   assert.deepEqual(await gameList(), []);
   assert.equal((await join('check')).status, 404);
-});
-
-test('startup UDP probes run outside the scheduled window and distinguish missing dispatch from missing replies', async t => {
-  const clock = Date.UTC(2026, 11, 1, 8, 2);
-  t.mock.timers.enable({ apis: ['Date'], now: clock });
-  const db = isolatedDatabase();
-  t.after(() => db.sqlite.close());
-  const id = '1'.repeat(32);
-  const key = 'a'.repeat(64);
-  const token = 'b'.repeat(64);
-  const catalog = validateRegistry([{ id, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]);
-  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key }), EASTSTAR_PROBE_TOKEN: token };
-  const handle = createMaster(catalog, '');
-  const request = (route, options) => handle(new Request('https://eaststar.example' + route, options), env, {});
-  const route = '/server/status-probe/';
-  const runner = { Authorization: 'Bearer ' + token };
-  let boot = '2'.repeat(32);
-  const server = () => ({ Authorization: 'Bearer ' + key, 'X-EastStar-Server': id, 'X-EastStar-Boot': boot });
-  const startup = (method = 'GET') => request(route + 'startup', { method, headers: server() }).then(r => r.json());
-  const jobs = () => request(route + 'jobs', { method: 'POST', headers: runner }).then(r => r.json()).then(r => r.jobs);
-  const sent = challenge => request(route + 'sent', { method: 'POST', headers: runner, body: JSON.stringify({ challenges: [challenge] }) });
-  const confirm = challenge => request(route + 'confirm?challenge=' + challenge, { method: 'POST', headers: server() });
-
-  db.sqlite.prepare(`INSERT INTO server_runs
-    (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players, password_hash, mods, started_at)
-    VALUES (?, ?, 1, '1.1.1.1', 37015, 'Test server', '', '', '', 8, '', '{"Mods":[]}', ?)`).run(id, boot, now());
-  assert.equal((await request(route + 'startup', { method: 'POST' })).status, 403);
-  assert.deepEqual(await startup('POST'), { state: 'pending' });
-  assert.deepEqual(await startup('POST'), { state: 'pending' });
-  const [first] = await jobs();
-  assert.equal(first.port, 37015);
-  assert.equal(first.signature, hex(await sign(hex(await sign(key, 'boot:' + boot)).slice(0, 32), first.payload)));
-  assert.deepEqual(await jobs(), []);
-  assert.equal((await confirm(first.challenge)).status, 200);
-  assert.deepEqual(await startup(), { state: 'reachable' });
-  assert.deepEqual(await startup('POST'), { state: 'reachable' });
-
-  boot = '3'.repeat(32);
-  db.sqlite.prepare('UPDATE server_runs SET boot_id = ? WHERE server_id = ?').run(boot, id);
-  assert.deepEqual(await startup('POST'), { state: 'pending' });
-  const [second] = await jobs();
-  assert.notEqual(second.challenge, first.challenge);
-  assert.equal((await confirm(first.challenge)).status, 404);
-  assert.equal((await sent(second.challenge)).status, 200);
-  t.mock.timers.setTime(clock + 25000);
-  assert.deepEqual(await startup(), { state: 'no_response' });
-  assert.deepEqual(await startup('POST'), { state: 'no_response' });
-
-  boot = '4'.repeat(32);
-  db.sqlite.prepare('UPDATE server_runs SET boot_id = ? WHERE server_id = ?').run(boot, id);
-  assert.deepEqual(await startup('POST'), { state: 'pending' });
-  t.mock.timers.setTime(clock + 56000);
-  assert.deepEqual(await startup(), { state: 'unavailable' });
-  assert.deepEqual(await jobs(), []);
-  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM server_status_probes').get().count, 0);
-  assert.deepEqual((await request('/client/servers').then(r => r.json())).map(server => server.id), [id]);
 });
 
 test('anti-cheat seals authenticated bans and does not replay them after manual unban', async t => {

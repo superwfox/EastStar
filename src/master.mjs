@@ -6,7 +6,7 @@ import {
 } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
-import { confirmServerProbe, handleProbeRunner, serverRunOnline, startupProbe } from './server-probes.mjs';
+import { confirmServerProbe, handleProbeRunner, serverRunOnline } from './server-probes.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -365,9 +365,6 @@ export function createMaster(registry, starterData) {
 
         if (path === '/server/status-probe/confirm' && request.method === 'POST') {
           return await confirmServerProbe(db, server, params.get('challenge'));
-        }
-        if (path === '/server/status-probe/startup' && ['GET', 'POST'].includes(request.method)) {
-          return await startupProbe(db, server, request.method === 'POST');
         }
         if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
         if (path === '/server/anticheat/ban' && request.method === 'POST') return await enforceAimDetection(request, db, server, uidOf);

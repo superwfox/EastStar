@@ -2,7 +2,7 @@ import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, encoder, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount, webSession } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
-import { publicServerProbe, serverRunOnline } from './server-probes.mjs';
+import { completedPeriodicProbe, publicServerProbe, serverRunOnline } from './server-probes.mjs';
 import {
   deletePlayerReport, findModerationPlayers, listPlayerReports, readReportSnapshot, refreshReportSnapshot, setPlayerBan
 } from './match-services.mjs';
@@ -108,7 +108,7 @@ async function listCertified(db, catalog, showAddress) {
   const [applications, runs] = await db.batch([
     db.prepare("SELECT id, host, port, name, description, qq, type, updated_at FROM server_applications WHERE status = 'approved'"),
     query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at,
-      probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at, probe.expires_at) AS probe_at,
+      probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at) AS probe_at,
       probe.confirmed_at AS probe_confirmed,
       (${serverRunOnline}) AS online,
       (SELECT received.confirmed_at FROM server_status_probes AS received
@@ -117,7 +117,7 @@ async function listCertified(db, catalog, showAddress) {
       FROM server_runs AS run LEFT JOIN server_status_probes AS probe ON probe.challenge = (
         SELECT candidate.challenge FROM server_status_probes AS candidate
         WHERE candidate.server_id = run.server_id AND candidate.boot_id = run.boot_id
-        AND (candidate.confirmed_at IS NOT NULL OR candidate.expires_at <= ?)
+        AND ${completedPeriodicProbe('candidate')}
         ORDER BY candidate.scheduled_at DESC LIMIT 1
       ) AND run.stopped_at IS NULL`, timestamp, timestamp)
   ]);

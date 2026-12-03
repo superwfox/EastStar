@@ -16,13 +16,13 @@ public sealed class EastStarDedicatedTui
     private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled",
         "team_balance", "team_switch", "afk", "balance_received_penalty", "balance_danger_min_damage" };
     private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码",
-        "对局平衡", "自由换边", "挂机检测", "承伤扣分系数", "危险窗口伤害阈值" };
+        "对局平衡", "自由换边", "挂机检测" };
     private static readonly int[] ConfigOrder = Enumerable.Range(0, ConfigLabels.Length)
         .OrderByDescending(index => ConfigLabels[index].Length).ToArray();
     private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat", "",
         "ns_eaststar_team_balance", "ns_eaststar_team_switch", "ns_eaststar_afk", "ns_eaststar_balance_received_penalty", "ns_eaststar_balance_danger_min_damage" };
     private const int PasswordOption = 5;
-    private const int FirstBalanceNumber = 9;
+    private static readonly int FirstBalanceNumber = ConfigLabels.Length;
     private const int BalanceNumberLength = 16;
     private const int PasswordCharacterLimit = 32;
     private const string PasswordCommand = "/password";
@@ -67,13 +67,16 @@ public sealed class EastStarDedicatedTui
     private int caret;
     private int scroll;
     private int logWidth;
+    private string[] visibleLogRows = new string[0];
+    private int visibleLogWidth;
+    private LogSelection logSelection;
+    private string copyHint = "";
     private bool active;
     private bool stopping;
     private bool restart;
     private bool restartPending;
     private bool configOpen;
     private bool passwordEditing;
-    private bool balanceEditing;
     private bool passwordManaged;
     private bool hasLegacyPassword;
     private string protectedPassword = "";
@@ -197,9 +200,9 @@ public sealed class EastStarDedicatedTui
                         terminal.Read(pressed => HandleKey(pressed, stdin), (row, delta) =>
                         {
                             int logBottom = Console.WindowTop + LogHeight(Console.WindowHeight);
-                            if (row < logBottom)
+                            if (logSelection == null && row < logBottom)
                                 ScrollLogs(delta);
-                        });
+                        }, HandleLogSelection);
                         if (dirty || width != Console.WindowWidth || height != Console.WindowHeight || top != Console.WindowTop)
                         {
                             width = Console.WindowWidth;
@@ -272,24 +275,6 @@ public sealed class EastStarDedicatedTui
                 AddLine("密码已保存，MS 尚未确认，正在重试。");
             else if (fields[0] == "password_synced")
                 AddLine("MS 已同步专用服密码设置。");
-            else if (fields[0] == "udp_probe" && fields.Length == 2)
-            {
-                switch (fields[1])
-                {
-                    case "checking":
-                        AddLine("[公网 UDP] 正在检查登记的游戏端口…");
-                        break;
-                    case "reachable":
-                        AddLine("[公网 UDP] 探测成功，公网游戏端口可达。");
-                        break;
-                    case "no_response":
-                        AddLine("[公网 UDP] 探测未收到回执。请确认 FRP 隧道已启动，并检查 UDP 转发和防火墙。");
-                        break;
-                    case "unavailable":
-                        AddLine("[公网 UDP] 暂时无法完成检查，主服未提供可用的探测结果。");
-                        break;
-                }
-            }
             else if (fields[0] == "progress" && fields.Length == 3)
             {
                 int elapsed, duration;
@@ -343,13 +328,6 @@ public sealed class EastStarDedicatedTui
     private void ToggleConfig(StreamWriter stdin)
     {
         int option = ConfigOrder[configSelection];
-        if (option >= FirstBalanceNumber)
-        {
-            balanceEditing = true;
-            input = ConfigValue(option);
-            caret = input.Length;
-            return;
-        }
         bool enabled = !config[option];
         if (option == PasswordOption)
         {
@@ -415,29 +393,6 @@ public sealed class EastStarDedicatedTui
     {
         double parsed;
         return value.Length <= BalanceNumberLength && ReadNumber(value, out parsed) && parsed >= 0;
-    }
-
-    private void SubmitBalanceNumber(StreamWriter stdin)
-    {
-        string value = input.Trim();
-        if (!IsBalanceNumber(value))
-        {
-            AddLine("请输入非负数字，小数点用 .");
-            return;
-        }
-        int option = ConfigOrder[configSelection];
-        int index = option - FirstBalanceNumber;
-        string old = balanceNumbers[index];
-        balanceNumbers[index] = value;
-        if (!SaveConfig(-1, false, passwordManaged, protectedPassword))
-        {
-            balanceNumbers[index] = old;
-            return;
-        }
-        Send(stdin, ConfigCommands[option] + " " + value);
-        balanceEditing = false;
-        input = "";
-        caret = 0;
     }
 
     private static string EncodePassword(byte[] bytes)
@@ -536,6 +491,32 @@ public sealed class EastStarDedicatedTui
         dirty = true;
     }
 
+    private void HandleLogSelection(int column, int screenRow, LogMouseAction action)
+    {
+        int row = screenRow - Console.WindowTop;
+        if (action == LogMouseAction.Start)
+        {
+            ClearLogSelection();
+            if (column >= 0 && column < visibleLogWidth && row >= 0 &&
+                row < Math.Min(visibleLogRows.Length, LogHeight(Console.WindowHeight)))
+                logSelection = new LogSelection(visibleLogRows, visibleLogWidth, row, column);
+        }
+        else if (logSelection != null)
+        {
+            logSelection.Move(row, column);
+            copyHint = "";
+            if (action == LogMouseAction.End && !logSelection.HasRange)
+                ClearLogSelection();
+        }
+        dirty = true;
+    }
+
+    private void ClearLogSelection()
+    {
+        logSelection = null;
+        copyHint = "";
+    }
+
     private void StopServer(StreamWriter stdin, bool shouldRestart)
     {
         if (stopping)
@@ -560,7 +541,19 @@ public sealed class EastStarDedicatedTui
     private void HandleKey(ConsoleKeyInfo key, StreamWriter stdin)
     {
         dirty = true;
-        if (key.Key == ConsoleKey.C && (key.Modifiers & ConsoleModifiers.Control) != 0)
+        bool controlC = key.Key == ConsoleKey.C && (key.Modifiers & ConsoleModifiers.Control) != 0;
+        if (logSelection != null)
+        {
+            if (key.Key == ConsoleKey.Escape)
+                ClearLogSelection();
+            else if (controlC)
+            {
+                string selected = logSelection.GetText();
+                copyHint = selected.Length > 0 && DedicatedConsole.CopyText(selected) ? "已复制" : "未复制";
+            }
+            return;
+        }
+        if (controlC)
         {
             StopServer(stdin, false);
             return;
@@ -573,7 +566,7 @@ public sealed class EastStarDedicatedTui
         }
         if (stopping)
             return;
-        if (configOpen && !passwordEditing && !balanceEditing)
+        if (configOpen && !passwordEditing)
         {
             if (key.Key == ConsoleKey.Escape)
                 configOpen = false;
@@ -585,7 +578,7 @@ public sealed class EastStarDedicatedTui
                 ToggleConfig(stdin);
             return;
         }
-        if (key.Key == ConsoleKey.Tab && !passwordEditing && !balanceEditing)
+        if (key.Key == ConsoleKey.Tab && !passwordEditing)
         {
             CompleteCommand((key.Modifiers & ConsoleModifiers.Shift) != 0);
             return;
@@ -597,11 +590,6 @@ public sealed class EastStarDedicatedTui
                 if (passwordEditing)
                 {
                     SubmitPassword(stdin);
-                    break;
-                }
-                if (balanceEditing)
-                {
-                    SubmitBalanceNumber(stdin);
                     break;
                 }
                 string line = input.Trim();
@@ -623,7 +611,7 @@ public sealed class EastStarDedicatedTui
                 input = "";
                 caret = scroll = 0;
                 break;
-            case ConsoleKey.Escape: passwordEditing = balanceEditing = false; input = ""; caret = 0; break;
+            case ConsoleKey.Escape: passwordEditing = false; input = ""; caret = 0; break;
             case ConsoleKey.LeftArrow: caret = Math.Max(0, caret - 1); break;
             case ConsoleKey.RightArrow: caret = Math.Min(input.Length, caret + 1); break;
             case ConsoleKey.Home: caret = 0; break;
@@ -635,12 +623,7 @@ public sealed class EastStarDedicatedTui
                 if (caret < input.Length) input = input.Remove(caret, 1);
                 break;
             default:
-                if (balanceEditing)
-                {
-                    if ((key.KeyChar >= '0' && key.KeyChar <= '9' || key.KeyChar == '.') && input.Length < BalanceNumberLength)
-                        input = input.Insert(caret++, key.KeyChar.ToString());
-                }
-                else if (!passwordEditing && key.KeyChar == ' ' && caret == input.Length &&
+                if (!passwordEditing && key.KeyChar == ' ' && caret == input.Length &&
                     input.Equals(PasswordCommand, StringComparison.OrdinalIgnoreCase))
                     OpenPasswordPrompt();
                 else if (!char.IsControl(key.KeyChar) && input.Length < (passwordEditing ? 128 : 1024))
@@ -700,11 +683,21 @@ public sealed class EastStarDedicatedTui
         }
         int configRows = ConfigRows(height);
         int logHeight = LogHeight(height);
+        var renderedLogRows = new string[logHeight];
         for (int row = 0; row < logHeight; row++)
         {
             int index = logRows.Count - scroll - logHeight + row;
-            DrawLogRow(top + row, index >= 0 ? logRows[index] : "", cells);
+            if (logSelection == null)
+            {
+                string line = index >= 0 ? logRows[index] : "";
+                renderedLogRows[row] = line;
+                DrawLogRow(top + row, line, cells);
+            }
+            else
+                renderedLogRows[row] = logSelection.DrawRow(row, top + row, cells);
         }
+        visibleLogRows = renderedLogRows;
+        visibleLogWidth = cells;
         if (configRows > 0)
         {
             string target = targetTps > 0 ? targetTps.ToString("0.###") : "--";
@@ -716,7 +709,7 @@ public sealed class EastStarDedicatedTui
             {
                 int position = first + row;
                 int option = ConfigOrder[position];
-                string value = option >= FirstBalanceNumber ? ConfigValue(option) : (config[option] ? "开启" : "关闭");
+                string value = config[option] ? "开启" : "关闭";
                 string state = Fit("[" + value + "]", configWidth);
                 int stateColumn = configWidth - Width(state);
                 string label = Fit((position == configSelection ? "› " : "  ") + ConfigLabels[option],
@@ -737,8 +730,10 @@ public sealed class EastStarDedicatedTui
         }
 
         string hint = stopping ? "正在关服…" : passwordEditing ? "Enter 保存并启用 · Esc 取消" :
-            balanceEditing ? "Enter 保存 · Esc 取消" : configOpen ? "↑↓ 选择 · Enter 切换或编辑 · Esc 返回" :
+            configOpen ? "↑↓ 选择 · Enter 切换 · Esc 返回" :
             input.Length > 0 && !input.StartsWith(ChatPrefix, StringComparison.Ordinal) ? "按 Tab 补全命令" : "";
+        if (logSelection != null)
+            hint = (copyHint.Length > 0 ? copyHint + " · " : "") + "Ctrl+C 复制 · Esc 取消选区";
         string prompt = passwordEditing && cells >= 8 ? "密码> " : "> ";
         int promptWidth = Width(prompt);
         string shown = passwordEditing ? new string('*', input.Length) : input;
@@ -765,7 +760,7 @@ public sealed class EastStarDedicatedTui
         DrawRow(top + height - 1, FormatStatusRow(cells), cells);
         Console.ResetColor();
         Console.SetCursorPosition(promptWidth + Width(shown.Substring(start, caret - start)), inputRow);
-        Console.CursorVisible = !configOpen || passwordEditing || balanceEditing;
+        Console.CursorVisible = logSelection == null && (!configOpen || passwordEditing);
     }
 
     private string FormatStatusRow(int cells)
@@ -837,14 +832,16 @@ public sealed class EastStarDedicatedTui
                 index = end;
                 continue;
             }
-            int width = CellWidth(character);
+            int length = Char.IsSurrogatePair(line, index) ? 2 : 1;
+            int width = length == 2 ? 2 : CellWidth(character);
             if (used + width > cells)
             {
                 result.Add(row.ToString());
                 row.Clear().Append(color);
                 used = 0;
             }
-            row.Append(character);
+            row.Append(line, index, length);
+            index += length - 1;
             used += width;
         }
         result.Add(row.ToString());
@@ -874,7 +871,93 @@ public sealed class EastStarDedicatedTui
             return 2;
         return 1;
     }
+
+    private sealed class LogSelection
+    {
+        private readonly string[] rows;
+        private readonly int width;
+        private readonly int anchor;
+        private int end;
+
+        public LogSelection(string[] rows, int width, int row, int column)
+        {
+            this.rows = rows;
+            this.width = width;
+            anchor = end = row * width + column;
+        }
+
+        public bool HasRange { get { return anchor != end; } }
+
+        public void Move(int row, int column)
+        {
+            end = row < 0 ? 0 : row >= rows.Length ? rows.Length * width - 1 :
+                row * width + Math.Max(0, Math.Min(width - 1, column));
+        }
+
+        public string GetText()
+        {
+            var selected = new List<string>();
+            for (int row = Math.Min(anchor, end) / width; row <= Math.Max(anchor, end) / width; row++)
+            {
+                int column;
+                selected.Add(GetSlice(row, width, out column));
+            }
+            return String.Join("\r\n", selected);
+        }
+
+        public string DrawRow(int row, int screenRow, int cells)
+        {
+            string line = row < rows.Length ? rows[row] : "";
+            if (cells < width)
+                line = Wrap(line, cells)[0];
+            DrawLogRow(screenRow, line, cells);
+            int column;
+            string selected = GetSlice(row, cells, out column);
+            if (selected.Length == 0)
+                return line;
+            Console.SetCursorPosition(column, screenRow);
+            Console.ForegroundColor = ConsoleColor.Black;
+            Console.BackgroundColor = ConsoleColor.Gray;
+            Console.Write(selected);
+            Console.ResetColor();
+            return line;
+        }
+
+        private string GetSlice(int row, int cells, out int column)
+        {
+            int first = Math.Min(anchor, end) - row * width;
+            int last = Math.Max(anchor, end) - row * width + 1;
+            column = 0;
+            if (last <= 0 || first >= Math.Min(width, cells) || row >= rows.Length)
+                return "";
+            string line = AnsiSequence.Replace(rows[row], "");
+            int position = 0, start = 0;
+            while (start < line.Length && position < last)
+            {
+                int length = Char.IsSurrogatePair(line, start) ? 2 : 1;
+                int size = length == 2 ? 2 : CellWidth(line[start]);
+                if (position + size > first)
+                    break;
+                position += size;
+                start += length;
+            }
+            column = position;
+            int index = start;
+            while (index < line.Length && position < last)
+            {
+                int length = Char.IsSurrogatePair(line, index) ? 2 : 1;
+                int size = length == 2 ? 2 : CellWidth(line[index]);
+                if (position + size > cells)
+                    break;
+                position += size;
+                index += length;
+            }
+            return line.Substring(start, index - start);
+        }
+    }
 }
+
+internal enum LogMouseAction { Start, Move, End }
 
 internal sealed class DedicatedConsole : IDisposable
 {
@@ -887,6 +970,8 @@ internal sealed class DedicatedConsole : IDisposable
     private const uint VirtualTerminalOutput = 0x0004;
     private const ushort KeyEvent = 0x0001;
     private const ushort MouseEvent = 0x0002;
+    private const uint LeftButton = 0x0001;
+    private const uint MouseMoved = 0x0001;
     private const uint MouseWheel = 0x0004;
 
     private readonly IntPtr handle = GetStdHandle(-10);
@@ -894,6 +979,7 @@ internal sealed class DedicatedConsole : IDisposable
     private readonly uint originalMode;
     private readonly uint originalOutputMode;
     private readonly InputRecord[] buffer = new InputRecord[32];
+    private bool leftButtonDown;
     public bool SupportsLogColor { get; private set; }
 
     public DedicatedConsole()
@@ -912,7 +998,7 @@ internal sealed class DedicatedConsole : IDisposable
             SetConsoleMode(outputHandle, originalOutputMode);
     }
 
-    public void Read(Action<ConsoleKeyInfo> onKey, Action<int, int> onScroll)
+    public void Read(Action<ConsoleKeyInfo> onKey, Action<int, int> onScroll, Action<int, int, LogMouseAction> onSelection)
     {
         uint available, count;
         if (!GetNumberOfConsoleInputEvents(handle, out available) || available == 0 ||
@@ -935,6 +1021,17 @@ internal sealed class DedicatedConsole : IDisposable
                 if (wheelDelta != 0)
                     onScroll(record.MouseY, Math.Sign(wheelDelta) * Math.Max(1, Math.Abs(wheelDelta) / 120) * 3);
             }
+            else if (record.Type == MouseEvent)
+            {
+                bool pressed = (record.MouseButtons & LeftButton) != 0;
+                if (pressed != leftButtonDown)
+                {
+                    leftButtonDown = pressed;
+                    onSelection(record.MouseX, record.MouseY, pressed ? LogMouseAction.Start : LogMouseAction.End);
+                }
+                else if (pressed && record.MouseFlags == MouseMoved)
+                    onSelection(record.MouseX, record.MouseY, LogMouseAction.Move);
+            }
         }
     }
 
@@ -948,6 +1045,7 @@ internal sealed class DedicatedConsole : IDisposable
         [FieldOffset(10)] public ushort VirtualKey;
         [FieldOffset(14)] public ushort UnicodeChar;
         [FieldOffset(16)] public uint KeyState;
+        [FieldOffset(4)] public short MouseX;
         [FieldOffset(6)] public short MouseY;
         [FieldOffset(8)] public uint MouseButtons;
         [FieldOffset(16)] public uint MouseFlags;
@@ -967,4 +1065,58 @@ internal sealed class DedicatedConsole : IDisposable
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern bool ReadConsoleInputW(IntPtr handle, [Out] InputRecord[] records, uint length, out uint count);
+
+    public static bool CopyText(string text)
+    {
+        const uint movableMemory = 0x0002;
+        const uint unicodeText = 13;
+        byte[] bytes = Encoding.Unicode.GetBytes(text + "\0");
+        IntPtr block = GlobalAlloc(movableMemory, (UIntPtr)bytes.Length);
+        if (block == IntPtr.Zero)
+            return false;
+        try
+        {
+            IntPtr data = GlobalLock(block);
+            if (data == IntPtr.Zero)
+                return false;
+            try { Marshal.Copy(bytes, 0, data, bytes.Length); }
+            finally { GlobalUnlock(block); }
+
+            IntPtr window = GetConsoleWindow();
+            if (window == IntPtr.Zero || !OpenClipboard(window))
+                return false;
+            try
+            {
+                if (!EmptyClipboard() || SetClipboardData(unicodeText, block) == IntPtr.Zero)
+                    return false;
+                block = IntPtr.Zero; // The clipboard owns the memory after SetClipboardData succeeds.
+                return true;
+            }
+            finally { CloseClipboard(); }
+        }
+        finally
+        {
+            if (block != IntPtr.Zero)
+                GlobalFree(block);
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalLock(IntPtr memory);
+    [DllImport("kernel32.dll")]
+    private static extern bool GlobalUnlock(IntPtr memory);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalFree(IntPtr memory);
+    [DllImport("user32.dll")]
+    private static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool EmptyClipboard();
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+    [DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
 }

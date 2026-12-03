@@ -407,63 +407,6 @@ static std::string EastStarBoot()
 	return eastStarBootId;
 }
 
-std::string ServiceEastStarDedicatedUdpCheck()
-{
-	static std::future<EastStarResponse> request;
-	static std::chrono::steady_clock::time_point nextCheck, deadline;
-	static std::string probeBoot;
-	static bool queued = false, finished = false;
-	if (finished || !EastStarGameServer() || !g_pMasterServerManager || !*g_pMasterServerManager->m_sOwnServerId)
-		return {};
-	if (request.valid() && request.wait_for(0ms) != std::future_status::ready)
-		return {};
-
-	const auto now = std::chrono::steady_clock::now();
-	const auto boot = EastStarBoot();
-	const bool newBoot = probeBoot != boot;
-	try
-	{
-		const auto response = request.valid() ? request.get() : EastStarResponse{};
-		if (newBoot)
-		{
-			probeBoot = boot;
-			queued = false;
-			nextCheck = now;
-			deadline = now + 65s;
-		}
-		else if (response.status == 200)
-		{
-			rapidjson_document body;
-			body.Parse(response.body.c_str());
-			if (body.IsObject() && body.HasMember("state") && body["state"].IsString())
-			{
-				const std::string_view state = body["state"].GetString();
-				if (state == "reachable" || state == "no_response" || state == "unavailable")
-				{
-					finished = true;
-					return std::string(state);
-				}
-				queued = state == "pending";
-			}
-		}
-		if (now < deadline)
-		{
-			if (now >= nextCheck)
-			{
-				const auto url = std::string(Cvar_ns_masterserver_hostname->GetString()) + "/server/status-probe/startup";
-				request = std::async(std::launch::async, [url, boot, queued = queued] {
-					return EastStarRequest(url, queued ? "GET" : "POST", boot);
-				});
-				nextCheck = now + 4s;
-			}
-			return newBoot ? "checking" : "";
-		}
-	}
-	catch (const std::exception&) {}
-	finished = true;
-	return "unavailable";
-}
-
 std::string EastStarDedicatedPassword(std::string_view legacy);
 
 std::future<long> SyncEastStarDedicatedPassword(std::string password)

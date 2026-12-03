@@ -292,13 +292,13 @@ void function EastStarAim_OnDamage( entity victim, var damageInfo )
 	state.lastHit = now
 }
 
-string function EastStarAim_Label( string kind )
+string function EastStarAim_Label( string kind, bool traditional = false )
 {
 	if ( kind == "silent" )
-		return "魔法子弹"
+		return traditional ? "魔法子彈" : "魔法子弹"
 	if ( kind == "snap" )
 		return "暴力自瞄"
-	return "持续锁定"
+	return traditional ? "持續鎖定" : "持续锁定"
 }
 
 void function EastStarAim_Record( string uid, EastStarAimPlayer state, string kind, string victim, string weapon,
@@ -380,7 +380,7 @@ void function EastStarAim_BanResult( string uid, string match, string kind, int 
 				name = player.GetPlayerName()
 		if ( NSEastStarAimKick( uid ) && name != "" )
 			foreach ( entity player in GetPlayerArray() )
-				NSSendAnnouncementMessageToPlayer( player, name + " 已被封禁", "检测到该玩家使用 " + EastStarAim_Label( kind ) + "。",
+				NSSendAnnouncementMessageToPlayer( player, name + " 已被封禁", "偵測到該玩家使用 " + EastStarAim_Label( kind, true ) + "。",
 					<1, 0.8, 0.3>, 100, ANNOUNCEMENT_STYLE_BIG )
 	}
 	if ( file.match != match || !(uid in file.players) )
