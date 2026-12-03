@@ -4,7 +4,6 @@ global function EastStarSwitch_Send
 
 #if SERVER
 global function EastStarSwitch_Init
-global function EastStarSwitch_Request
 #endif
 
 #if CLIENT
@@ -26,6 +25,7 @@ void function EastStarSwitch_Init()
 {
 	if ( !NSIsDedicated() )
 		return
+	EastStarSwitch_SetRequestCallback( EastStarSwitch_Request )
 	AddCallback_OnReceivedSayTextMessage( EastStarSwitch_Chat )
 	AddCallback_OnClientDisconnected( EastStarSwitch_Disconnect )
 	AddCallback_GameStateEnter( eGameState.Playing, EastStarSwitch_Remind )

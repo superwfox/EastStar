@@ -1,5 +1,4 @@
 global function EastStarBalance_Init
-global function EastStarBalance_RecordDamage
 
 struct EastStarBalanceStats
 {
@@ -27,6 +26,7 @@ void function EastStarBalance_Init()
 {
 	if ( !NSIsDedicated() )
 		return
+	EastStarBalance_SetDamageCallback( EastStarBalance_RecordDamage )
 	AddCallback_GameStateEnter( eGameState.Prematch, EastStarBalance_Start )
 	AddCallback_GameStateEnter( eGameState.WinnerDetermined, EastStarBalance_Finish )
 }

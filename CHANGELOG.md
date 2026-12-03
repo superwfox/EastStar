@@ -55,6 +55,7 @@ All notable changes to EastStar will be documented in this file.
     - [`_menus.nut`](native/northstar-menu-v1.31.16.patch)：在 `OpenMenuWrapper` 打开 `InboxFrontMenu` 时记录 `PlayerRandomUnlock_GetTotal( GetUIPlayer() )`（在 `UICodeCallback_LevelInit` 重置状态），待玩家打开全部随机礼包并在 `CloseMenuWrapper` 关闭 `InboxFrontMenu`（打开前计数 `> 0` 且关闭时剩余 `== 0`）后触发一次 `NSEastStarSyncLocalInbox()`。
 
 ### Fixed
+- 修复进入 EastStar 多人大厅时的脚本编译错误。对局平衡和自由换边在对局脚本初始化时注册回调。
 - 声明游戏进程的每屏 DPI 感知，避免 Windows 按桌面缩放比例放大窗口化的游戏画面。
 - 修复对局举报脚本的全局声明顺序与 UTF-8 字节编码类型，恢复客户端和专用服加载举报功能。
 - 修复 TTDM 记录器在专用服启动时调用未定义的 `clampint` 导致脚本编译中止的问题。

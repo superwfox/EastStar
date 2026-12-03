@@ -1,21 +1,43 @@
 diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
+index 1a2facd..827147a 100644
 --- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
 +++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
-@@ -324,6 +324,17 @@
+@@ -24,6 +24,8 @@ global function SetTitanMeterGainScale
+ 	global function AddCallback_OnWeaponDropped
+ #endif
+ 
++global function EastStarBalance_SetDamageCallback
++
+ struct AccumulatedDamageData
+ {
+ 	float accumulatedDamage
+@@ -45,8 +47,14 @@ struct
+ 
+ 	table<entity, AccumulatedDamageData> playerAccumulatedDamageData
+ 	array<void functionref( entity )> weaponDroppedCallbacks
++	void functionref( entity, entity, float ) eastStarBalanceDamageCallback
+ } file
+ 
++void function EastStarBalance_SetDamageCallback( void functionref( entity, entity, float ) callback )
++{
++	file.eastStarBalanceDamageCallback = callback
++}
++
+ void function CodeCallback_Init()
+ {
+ 	file.ShouldGiveTimerCreditGameModeRules = ShouldGiveTimerCredit_Default
+@@ -324,7 +332,14 @@ void function CodeCallback_DamagePlayerOrNPC( entity ent, var damageInfo )
  	TitanDamage titanDamage
  	if ( entIsPlayer )
  	{
-+		#if SERVER && MP && !LOBBY
-+			int healthBeforeDamage = ent.GetHealth()
-+		#endif
++		int healthBeforeDamage = file.eastStarBalanceDamageCallback != null && entIsTitan && attackerIsPlayer ? ent.GetHealth() : 0
  		PlayerTookDamage( ent, damageInfo, attacker, inflictor, damageSourceId, titanDamage )
-+		#if SERVER && MP && !LOBBY
-+			if ( entIsTitan && attackerIsPlayer && !( DamageInfo_GetCustomDamageType( damageInfo ) & DF_DOOMED_HEALTH_LOSS ) )
-+			{
-+				float remainingHealth = max( 0.0, ent.GetHealth() - max( 0.0, DamageInfo_GetDamage( damageInfo ) ) )
-+				float healthDamage = max( 0.0, healthBeforeDamage - remainingHealth )
-+				EastStarBalance_RecordDamage( attacker, ent, healthDamage + max( 0.0, float( titanDamage.shieldDamage ) ) )
-+			}
-+		#endif
++		if ( file.eastStarBalanceDamageCallback != null && entIsTitan && attackerIsPlayer && !( DamageInfo_GetCustomDamageType( damageInfo ) & DF_DOOMED_HEALTH_LOSS ) )
++		{
++			float remainingHealth = max( 0.0, ent.GetHealth() - max( 0.0, DamageInfo_GetDamage( damageInfo ) ) )
++			float healthDamage = max( 0.0, healthBeforeDamage - remainingHealth )
++			file.eastStarBalanceDamageCallback( attacker, ent, healthDamage + max( 0.0, float( titanDamage.shieldDamage ) ) )
++		}
  		if ( DamageInfo_GetDamage( damageInfo ) == 0 && entIsTitan )
  		{
+ 			EarnMeterDamageConversion( damageInfo, attacker, ent, 0, titanDamage )
