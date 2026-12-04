@@ -56,6 +56,9 @@ All notable changes to EastStar will be documented in this file.
     - [`_menus.nut`](native/northstar-menu-v1.31.16.patch)：在 `OpenMenuWrapper` 打开 `InboxFrontMenu` 时记录 `PlayerRandomUnlock_GetTotal( GetUIPlayer() )`（在 `UICodeCallback_LevelInit` 重置状态），待玩家打开全部随机礼包并在 `CloseMenuWrapper` 关闭 `InboxFrontMenu`（打开前计数 `> 0` 且关闭时剩余 `== 0`）后触发一次 `NSEastStarSyncLocalInbox()`。
 
 ### Fixed
+- EastStar 本地多人大厅在装备有变更时同步存档，离开大厅和加入服务器前保存铁驭及泰坦配置。
+- 官服派对邀请、匹配及自动连接时应用官服兼容模式，避免沿用 EastStar 会话状态；同时按模式动态切换服务端命令限制（官服模式放开引擎命令分发以修复私房/匹配转服卡住，EastStar 模式保持限制开启）。
+- EastStar 主菜单跳过 Northstar 自定义宣传数据请求，避免切换到官服模式后出现无关的 JSON 格式报错。
 - 修复进入 EastStar 多人大厅时的脚本编译错误。对局平衡和自由换边在对局脚本初始化时注册回调。
 - 声明游戏进程的每屏 DPI 感知，避免 Windows 按桌面缩放比例放大窗口化的游戏画面。
 - 修复对局举报脚本的全局声明顺序与 UTF-8 字节编码类型，恢复客户端和专用服加载举报功能。

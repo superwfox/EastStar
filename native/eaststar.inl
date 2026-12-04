@@ -390,9 +390,6 @@ void ServiceEastStarOutbox(const std::string& base, const std::string& currentBo
 		[base, currentBoot] { return FlushEastStarOutbox(base, currentBoot); });
 }
 
-std::mutex eastStarLocalSaveMutex;
-std::mutex eastStarLocalSaveFlagMutex;
-int eastStarLocalSaveInFlight = 0;
 }
 
 std::string EastStarSigningKey()

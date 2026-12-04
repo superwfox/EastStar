@@ -60,7 +60,7 @@ if (sourceCache) {
 if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstream ${tag} does not match the pinned commit`);
 for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
   'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch',
-  'northstar-balance.patch', 'northstar-team-switch.patch']) {
+  'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {

@@ -5,3 +5,4 @@ native/northstar-status-probe.patch -text whitespace=-space-before-tab,-blank-at
 native/northstar-title.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-balance.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-team-switch.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-lobby-connection.patch -text whitespace=-space-before-tab,-blank-at-eol

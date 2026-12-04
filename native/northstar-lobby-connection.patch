@@ -1,0 +1,372 @@
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+index 941886f..bb91c8a 100644
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -1,6 +1,7 @@
+ #include "masterserver/masterserver.h"
+ 
+ #include "engine/hoststate.h"
++#include "dedicated/dedicated.h"
+ #include "masterserver/masterserver.h"
+ #include "server/auth/serverauthentication.h"
+ #include "server/serverpresence.h"
+@@ -110,6 +111,9 @@ static void __fastcall h_CHostState__State_ChangeLevelMP(CHostState* self)
+ {
+ 	spdlog::info("HostState: ChangeLevelMP");
+ 
++	if (!IsDedicatedServer() && g_pMasterServerManager)
++		g_pMasterServerManager->SyncEastStarLocalPersistence(true);
++
+ 	ServerStartingOrChangingMap();
+ 
+ 	double dStartTime = Plat_FloatTime();
+@@ -124,6 +128,9 @@ static void __fastcall h_CHostState__State_GameShutdown(CHostState* self)
+ {
+ 	spdlog::info("HostState: GameShutdown");
+ 
++	if (!IsDedicatedServer() && g_pMasterServerManager)
++		g_pMasterServerManager->SyncEastStarLocalPersistence(true);
++
+ 	if (!EastStarGameServer())
+ 		g_pServerPresence->DestroyPresence();
+ 
+@@ -167,6 +174,16 @@ static void __fastcall h_CHostState__FrameUpdate(CHostState* self, double flCurr
+ 
+ 	if (EastStarGameServer() && g_pMasterServerManager)
+ 		g_pMasterServerManager->ServiceEastStarPersistence();
++	else if (!IsDedicatedServer() && g_pMasterServerManager)
++	{
++		static auto nextLobbySave = std::chrono::steady_clock::time_point{};
++		const auto now = std::chrono::steady_clock::now();
++		if (now >= nextLobbySave)
++		{
++			nextLobbySave = now + std::chrono::seconds(2);
++			g_pMasterServerManager->SyncEastStarLocalPersistence();
++		}
++	}
+ 
+ 	// Run Squirrel message buffer
+ 	if (g_pSquirrel[ScriptContext::UI]->m_pSQVM != nullptr && g_pSquirrel[ScriptContext::UI]->m_pSQVM->sqvm != nullptr)
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index cbd888b..499028a 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -33,7 +33,11 @@ ConVar* Cvar_ns_masterserver_hostname;
+ ConVar* Cvar_ns_curl_log_enable;
+ ConVar* Cvar_ns_eaststar_enabled;
+ 
+-bool EastStarEnabled() { return Cvar_ns_eaststar_enabled && Cvar_ns_eaststar_enabled->GetBool(); }
++bool EastStarEnabled()
++{
++	return Cvar_ns_eaststar_enabled && Cvar_ns_eaststar_enabled->GetBool() &&
++		(!g_pVanillaCompatibility || !g_pVanillaCompatibility->GetVanillaCompatibility());
++}
+ bool EastStarGameServer() { return EastStarEnabled() && IsDedicatedServer(); }
+ 
+ RemoteServerInfo::RemoteServerInfo(
+@@ -716,6 +720,13 @@ void MasterServerManager::AuthenticateWithServer(const char* uid, const char* pl
+ 	m_bSuccessfullyAuthenticatedWithGameServer = false;
+ 	m_bHasPendingConnectionInfo = false;
+ 	m_sAuthFailureReason = "Authentication Failed";
++	if (EastStarEnabled() && !SyncEastStarLocalPersistence(true))
++	{
++		m_sAuthFailureReason = "Could not save your lobby loadouts. Please try again.";
++		m_bAuthenticatingWithGameServer = false;
++		m_bScriptAuthenticatingWithGameServer = false;
++		return;
++	}
+ 
+ 	std::string uidStr(uid);
+ 	std::string tokenStr(playerToken);
+@@ -972,66 +983,81 @@ bool MasterServerManager::IsEastStarOutboxSaving() const
+ 	return EastStarGameServer() && eastStarOutboxSaving;
+ }
+ 
+-void MasterServerManager::SyncEastStarLocalPersistence()
++bool MasterServerManager::SyncEastStarLocalPersistence(bool flush)
+ {
+-	if (IsDedicatedServer() || !EastStarEnabled() || g_pVanillaCompatibility->GetVanillaCompatibility())
+-		return;
+-	if (!IsHex(m_sOwnClientAuthToken, 32) || !g_pLocalPlayerUserID || !*g_pLocalPlayerUserID || !g_pServerAuthentication)
+-		return;
+-	if (!g_pServerState || *g_pServerState != server_state_t::ss_active || !g_pGlobals || !g_pGlobals->m_pMapName ||
++	static std::future<long> upload;
++	static std::string uploadedIdentity, uploadedData;
++	static std::string savedIdentity, savedData;
++	const auto collect = [&]
++	{
++		const long status = upload.get();
++		m_bSavingPersistentData = false;
++		if (status == 200)
++		{
++			savedIdentity = std::move(uploadedIdentity);
++			savedData = std::move(uploadedData);
++			spdlog::info("[EastStar save] Synced local lobby persistence to MS");
++		}
++		else
++			spdlog::warn("[EastStar save] Local lobby persistence sync failed (status={})", status);
++		return status == 200;
++	};
++	if (upload.valid())
++	{
++		if (!flush && upload.wait_for(0ms) != std::future_status::ready)
++			return true;
++		if (!collect())
++			return false;
++	}
++
++	if (IsDedicatedServer() || !EastStarEnabled() || !g_pServerAuthentication ||
++		!IsHex(m_sOwnClientAuthToken, 32) || !g_pLocalPlayerUserID || !*g_pLocalPlayerUserID ||
++		!g_pServerState || *g_pServerState != server_state_t::ss_active || !g_pGlobals || !g_pGlobals->m_pMapName ||
+ 		strcmp(g_pGlobals->m_pMapName, "mp_lobby") != 0)
+-		return;
++		return true;
+ 
+ 	const std::string base = Cvar_ns_masterserver_hostname ? Cvar_ns_masterserver_hostname->GetString() : "";
+ 	if (!base.starts_with("https://"))
+-		return;
+-
+-	std::string pdata;
++		return false;
++	const std::string uid = g_pLocalPlayerUserID;
++	const std::string identity = base + "/" + uid;
+ 	for (const auto& [pPlayer, player] : g_pServerAuthentication->m_PlayerAuthenticationData)
+ 	{
+ 		if (!pPlayer || pPlayer->m_bFakePlayer || pPlayer->m_iPersistenceReady != ePersistenceReady::READY_REMOTE ||
+ 			pPlayer->m_Signon != eSignonState::FULL || player.usingLocalPdata || !player.eastStarSession.empty() ||
+-			strcmp(pPlayer->m_UID, g_pLocalPlayerUserID) != 0 || !player.pdataSize || player.pdataSize > PERSISTENCE_MAX_SIZE)
++			strcmp(pPlayer->m_UID, uid.c_str()) != 0 || !player.pdataSize || player.pdataSize > PERSISTENCE_MAX_SIZE)
+ 			continue;
+ 
+-		pdata.assign(reinterpret_cast<const char*>(pPlayer->m_PersistenceBuffer), player.pdataSize);
+-		break;
+-	}
+-	if (pdata.empty())
+-		return;
++		const std::string_view pdata(reinterpret_cast<const char*>(pPlayer->m_PersistenceBuffer), player.pdataSize);
++		if (identity == savedIdentity && pdata == savedData)
++			return true;
+ 
+-	const std::string uid = g_pLocalPlayerUserID;
+-	const std::string playerToken = m_sOwnClientAuthToken;
+-	{
+-		std::lock_guard<std::mutex> flagLock(eastStarLocalSaveFlagMutex);
+-		++eastStarLocalSaveInFlight;
++		uploadedIdentity = identity;
++		uploadedData.assign(pdata);
+ 		m_bSavingPersistentData = true;
+-	}
+-	spdlog::info("[EastStar save] Syncing local lobby persistence ({} bytes)", pdata.size());
+-
+-	std::thread(
+-		[this, base, uid, playerToken, pdata = std::move(pdata)]()
++		try
+ 		{
+-			std::lock_guard<std::mutex> lock(eastStarLocalSaveMutex);
+-			ScopeGuard release(
+-				[this]
+-				{
+-					std::lock_guard<std::mutex> flagLock(eastStarLocalSaveFlagMutex);
+-					if (--eastStarLocalSaveInFlight == 0)
+-						m_bSavingPersistentData = false;
+-				});
+-
+-			const auto response = EastStarRequest(
+-				fmt::format("{}/client/write_persistence?id={}", base, uid), "POST", {}, playerToken, &pdata, 5000L);
+-			if (response.status == 200)
++			upload = std::async(std::launch::async, [base, uid, token = std::string(m_sOwnClientAuthToken)]() -> long
+ 			{
+-				m_bSuccessfullyConnected = true;
+-				spdlog::info("[EastStar save] Synced local lobby persistence to Pages");
+-				return;
+-			}
+-			spdlog::warn("[EastStar save] Local lobby persistence sync failed (status={})", response.status);
+-		})
+-		.detach();
++				try
++				{
++					return EastStarRequest(fmt::format("{}/client/write_persistence?id={}", base, uid),
++						"POST", {}, token, &uploadedData, 5000L).status;
++				}
++				catch (const std::exception&)
++				{
++					return 0;
++				}
++			});
++		}
++		catch (const std::exception&)
++		{
++			m_bSavingPersistentData = false;
++			return false;
++		}
++		return !flush || collect();
++	}
++	return true;
+ }
+ 
+ void MasterServerManager::ActivateEastStarPlayer(std::string session)
+diff --git a/launcher/primedev/masterserver/masterserver.h b/launcher/primedev/masterserver/masterserver.h
+index 6b935cb..33a4bee 100644
+--- a/launcher/primedev/masterserver/masterserver.h
++++ b/launcher/primedev/masterserver/masterserver.h
+@@ -143,7 +143,7 @@ public:
+ 	void WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize,
+ 		const std::string& session = {}, uint64_t sequence = 0, bool finalSave = false);
+ 	void ActivateEastStarPlayer(std::string session);
+-	void SyncEastStarLocalPersistence();
++	bool SyncEastStarLocalPersistence(bool flush = false);
+ 	void DiagnoseEastStarConnection();
+ 	void ServiceEastStarPersistence();
+ 	bool IsEastStarOutboxSaving() const;
+diff --git a/launcher/primedev/scripts/client/scriptmodmenu.cpp b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+index 3d51cec..d846ebd 100644
+--- a/launcher/primedev/scripts/client/scriptmodmenu.cpp
++++ b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+@@ -6,21 +6,78 @@
+ #include "tier1/cvar.h"
+ #include "tier1/convar.h"
+ 
+-#include <optional>
++#include <cstring>
+ #include <utility>
+ 
+ enum class EastStarMenuTarget : int { None, OfficialMultiplayer, FrontierDefense, EastStar };
+ static EastStarMenuTarget s_pendingMenuTarget = EastStarMenuTarget::None;
+-static std::optional<std::string> s_officialCommunitiesHostname;
+ 
+ static void DisableOfficialCommunitiesForEastStar()
+ {
+ 	auto* hostname = g_pCVar->FindVar("communities_hostname");
+-	if (!s_officialCommunitiesHostname)
+-		s_officialCommunitiesHostname = hostname->GetString();
+ 	hostname->SetValue("");
+ }
+ 
++static constexpr char s_officialCommunitiesHost[] = "R2-pc.stryder.respawn.com";
++
++static void PrepareEastStarOfficialConnection()
++{
++	if (!g_pVanillaCompatibility || !g_pVanillaCompatibility->HasEastStarMenu() ||
++		!g_pMasterServerManager || !g_pModManager || !g_pCVar)
++		return;
++	// Set the first-party community endpoint before handing the connection to the game.
++	if (auto* hostname = g_pCVar->FindVar("communities_hostname");
++		hostname && std::strcmp(hostname->GetString(), s_officialCommunitiesHost) != 0)
++		hostname->SetValue(s_officialCommunitiesHost);
++	if (auto* enabled = g_pCVar->FindVar("communities_enabled"); enabled && !enabled->GetBool())
++		enabled->SetValue(1);
++
++	if (g_pVanillaCompatibility->GetVanillaCompatibility())
++	{
++		SyncServerCommandRestriction();
++		return;
++	}
++
++	auto* master = g_pMasterServerManager;
++	master->SyncEastStarLocalPersistence(true);
++	master->m_eastStarConnectTicket.clear();
++	master->m_currentServer.reset();
++	master->m_sCurrentServerPassword.clear();
++	master->m_bHasPendingConnectionInfo = false;
++	g_pCVar->FindVar("serverfilter")->SetValue("");
++	g_pCVar->FindVar("ns_eaststar_enabled")->SetValue(0);
++	g_pVanillaCompatibility->SelectEastStarMenuMode(true);
++	const bool restrictServerCommands = SyncServerCommandRestriction();
++	g_pModManager->LoadMods();
++	spdlog::info("EastStar menu mode: Official (restrict_server_commands={})", restrictServerCommands);
++}
++
++// Use the same official entry points as Ion. Leave each engine operation intact.
++AUTOHOOK_INIT()
++AUTOHOOK(EastStarJoinPartyRoom, engine.dll + 0x187C70, int64_t, __fastcall, (int64_t room))
++{
++	PrepareEastStarOfficialConnection();
++	return EastStarJoinPartyRoom(room);
++}
++
++AUTOHOOK(EastStarMatchmake, engine.dll + 0xF220, int*, __fastcall, ())
++{
++	PrepareEastStarOfficialConnection();
++	return EastStarMatchmake();
++}
++
++AUTOHOOK(EastStarSilentConnect, engine.dll + 0x76F00, int*, __fastcall, (int64_t command))
++{
++	PrepareEastStarOfficialConnection();
++	return EastStarSilentConnect(command);
++}
++
++ON_DLL_LOAD_CLIENT_RELIESON("engine.dll", EastStarOfficialConnection, (ConCommand, ConVar), (CModule module))
++{
++	NOTE_UNUSED(module);
++	AUTOHOOK_DISPATCH()
++}
++
+ ADD_SQFUNC("bool", NSEastStarMenuEnabled, "", "", ScriptContext::UI)
+ {
+ 	g_pSquirrel[context]->pushbool(sqvm, g_pVanillaCompatibility->HasEastStarMenu());
+@@ -49,25 +106,18 @@ ADD_SQFUNC("bool", NSQueueEastStarMenuTarget, "int target", "", ScriptContext::U
+ 	}
+ 
+ 	if (official)
+-	{
+-		if (s_officialCommunitiesHostname)
+-		{
+-			g_pCVar->FindVar("communities_hostname")->SetValue(s_officialCommunitiesHostname->c_str());
+-			s_officialCommunitiesHostname.reset();
+-		}
+-		master->m_eastStarConnectTicket.clear();
+-		master->m_currentServer.reset();
+-		master->m_sCurrentServerPassword.clear();
+-		master->m_bHasPendingConnectionInfo = false;
+-	}
++		PrepareEastStarOfficialConnection();
+ 	else
++	{
+ 		DisableOfficialCommunitiesForEastStar();
+-	g_pCVar->FindVar("serverfilter")->SetValue("");
+-	g_pVanillaCompatibility->SelectEastStarMenuMode(official);
+-	const bool restrictServerCommands = SyncServerCommandRestriction();
+-	g_pModManager->LoadMods();
++		g_pCVar->FindVar("serverfilter")->SetValue("");
++		g_pCVar->FindVar("ns_eaststar_enabled")->SetValue(1);
++		g_pVanillaCompatibility->SelectEastStarMenuMode(false);
++		const bool restrictServerCommands = SyncServerCommandRestriction();
++		g_pModManager->LoadMods();
++		spdlog::info("EastStar menu mode: EastStar (restrict_server_commands={})", restrictServerCommands);
++	}
+ 	s_pendingMenuTarget = target;
+-	spdlog::info("EastStar menu mode: {} (restrict_server_commands={})", official ? "Official" : "EastStar", restrictServerCommands);
+ 	g_pSquirrel[context]->pushbool(sqvm, true);
+ 	return SQRESULT_NOTNULL;
+ }
+diff --git a/launcher/primedev/server/auth/serverauthentication.cpp b/launcher/primedev/server/auth/serverauthentication.cpp
+index cc020fd..19e7a49 100644
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -270,6 +270,11 @@ void ServerAuthenticationManager::WritePersistentData(CBaseClient* pPlayer, bool
+ 		if (entry == m_PlayerAuthenticationData.end())
+ 			return;
+ 		auto& player = entry->second;
++		if (!IsDedicatedServer() && EastStarEnabled() && g_pLocalPlayerUserID && strcmp(pPlayer->m_UID, g_pLocalPlayerUserID) == 0)
++		{
++			g_pMasterServerManager->SyncEastStarLocalPersistence(true);
++			return;
++		}
+ 		if (EastStarGameServer() && player.pdataSize <= PERSISTENCE_MAX_SIZE)
+ 		{
+ 			player.eastStarLastSavedHash = HashPersistenceBuffer(pPlayer->m_PersistenceBuffer, player.pdataSize);
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+index 57a6adb..6ccc0f0 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+@@ -159,7 +159,8 @@ void function InitMainMenuPanel()
+ 	// AddPanelFooterOption( file.panel, BUTTON_BACK, "", "", ClosePostGameMenu )
+ 
+ 	thread TrackInstallProgress()
+-	thread UpdateCustomMainMenuPromos()
++	if ( !NSEastStarMenuEnabled() )
++		thread UpdateCustomMainMenuPromos()
+ }
+ 
+ void function OnShowMainMenuPanel()
