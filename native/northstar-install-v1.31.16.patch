@@ -230,10 +230,10 @@ index 850765e..c5fabf0 100644
  		if (!hLauncherModule)
  		{
 diff --git a/nix/northstar-release-zip.nix b/nix/northstar-release-zip.nix
-index fad2dd9..93929e9 100644
+index fad2dd9..3bc401b 100644
 --- a/nix/northstar-release-zip.nix
 +++ b/nix/northstar-release-zip.nix
-@@ -17,13 +17,13 @@ stdenv.mkDerivation (finalAttr: {
+@@ -17,13 +17,14 @@ stdenv.mkDerivation (finalAttr: {
    phases = [ "installPhase" ];
    installPhase = ''
      mkdir -p $out
@@ -247,8 +247,9 @@ index fad2dd9..93929e9 100644
  
 -    cd $TMPDIR/northstar
 -    ${lib.getExe zip} -r $out/Northstar.release.v${finalAttr.version}.zip .
++    install -Dm644 "$src/bin/x64_retail/wsock32.dll" "$TMPDIR/bin/x64_retail/wsock32.dll"
 +    cd $TMPDIR
-+    ${lib.getExe zip} -r $out/Northstar.release.v${finalAttr.version}.zip EastStar -x 'EastStar/bin/x64_retail/*'
++    ${lib.getExe zip} -r $out/Northstar.release.v${finalAttr.version}.zip EastStar bin/x64_retail/wsock32.dll -x 'EastStar/bin/x64_retail/*'
    '';
  
    meta = {

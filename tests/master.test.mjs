@@ -107,6 +107,7 @@ test('scheduled probes take a server offline after three dispatched rounds witho
   for (let round = 1; round <= 5; round++) {
     const slot = initialSlot + round * interval;
     t.mock.timers.setTime(slot);
+    assert.equal((await request('/server/heartbeat', { method: 'POST', headers: server })).status, 204);
     await scheduleServerProbes({ scheduledTime: slot }, env);
     await scheduleServerProbes({ scheduledTime: slot }, env);
     // Round 2 is claimed without a send acknowledgment. Round 3 is never claimed.
@@ -158,6 +159,42 @@ test('scheduled probes take a server offline after three dispatched rounds witho
   assert.equal((await state()).runtime, 'stopped');
   assert.deepEqual(await gameList(), []);
   assert.equal((await join('check')).status, 404);
+});
+
+test('authenticated heartbeats drive liveness when no UDP probe was dispatched', async t => {
+  const initialTime = Date.UTC(2026, 11, 4, 8);
+  t.mock.timers.enable({ apis: ['Date'], now: initialTime });
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const id = '1'.repeat(32);
+  const boot = '2'.repeat(32);
+  const key = 'a'.repeat(64);
+  const catalog = validateRegistry([{ id, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]);
+  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [id]: key }) };
+  const handle = createMaster(catalog, '');
+  const request = (path, options) => handle(new Request('https://eaststar.example' + path, options), env, {});
+  const headers = { Authorization: 'Bearer ' + key, 'X-EastStar-Server': id, 'X-EastStar-Boot': boot };
+  const heartbeat = (auth = headers) => request('/server/heartbeat', { method: 'POST', headers: auth });
+  const state = () => request('/api/site/servers').then(r => r.json()).then(r => r.servers[0]);
+  db.sqlite.prepare(`INSERT INTO server_runs
+    (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players, password_hash, mods, started_at)
+    VALUES (?, ?, 1, '1.1.1.1', 37015, 'Test server', '', '', '', 8, '', '{"Mods":[]}', ?)`).run(id, boot, now());
+
+  assert.equal((await state()).online, true);
+  t.mock.timers.setTime(initialTime + 180000);
+  assert.equal((await state()).online, false);
+  assert.deepEqual(await request('/client/servers').then(r => r.json()), []);
+  assert.equal((await heartbeat({ ...headers, 'X-EastStar-Boot': '3'.repeat(32) })).status, 403);
+  assert.equal((await heartbeat()).status, 204);
+  assert.equal((await state()).online, true);
+  assert.equal((await state()).reachability, 'unknown');
+  t.mock.timers.setTime(initialTime + 359000);
+  assert.equal((await state()).online, true);
+  t.mock.timers.setTime(initialTime + 360000);
+  assert.equal((await state()).online, false);
+  assert.equal((await request('/server/remove_server', { method: 'DELETE', headers })).status, 200);
+  assert.equal((await heartbeat()).status, 403);
+  assert.equal((await state()).online, false);
 });
 
 test('anti-cheat seals authenticated bans and does not replay them after manual unban', async t => {

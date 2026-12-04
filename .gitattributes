@@ -6,3 +6,5 @@ native/northstar-title.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-balance.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-team-switch.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-lobby-connection.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-heartbeat.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-window-icon.patch -text whitespace=-space-before-tab,-blank-at-eol

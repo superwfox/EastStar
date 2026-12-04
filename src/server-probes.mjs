@@ -6,6 +6,7 @@ const replyWindow = 24;
 const batchSize = 32;
 const historySeconds = 2 * 86400;
 const offlineProbeCount = 3;
+const heartbeatTimeout = 180;
 const tokenPattern = /^[a-f0-9]{64}$/;
 const challengePattern = /^[a-f0-9]{32}$/;
 
@@ -14,13 +15,25 @@ export function completedPeriodicProbe(alias) {
   return `(${alias}.confirmed_at IS NOT NULL OR (${alias}.dispatched_at IS NOT NULL AND ${alias}.expires_at <= ?))`;
 }
 
-// Queries using this predicate alias server_runs as run and bind the current time.
-export const serverRunOnline = `run.stopped_at IS NULL AND (SELECT COUNT(*) FROM (
-  SELECT recent.confirmed_at FROM server_status_probes AS recent
+// Alias server_runs as run and bind the current time three times.
+// A fresh UDP result takes precedence. An offline UDP verdict requires a new reply to clear.
+export const serverRunOnline = `run.stopped_at IS NULL AND COALESCE((SELECT CASE
+  WHEN COUNT(*) FILTER (WHERE confirmed_at IS NULL) = ${offlineProbeCount} THEN 0
+  WHEN MAX(scheduled_at + CASE WHEN CAST(strftime('%H', scheduled_at, 'unixepoch') AS INTEGER) < 17
+    THEN 300 ELSE 1800 END) + ${claimWindow + replyWindow} > ? THEN 1
+END FROM (
+  SELECT recent.scheduled_at, recent.confirmed_at FROM server_status_probes AS recent
   WHERE recent.server_id = run.server_id AND recent.boot_id = run.boot_id
     AND ${completedPeriodicProbe('recent')}
   ORDER BY recent.scheduled_at DESC LIMIT ${offlineProbeCount}
-) AS recent_results WHERE recent_results.confirmed_at IS NULL) < ${offlineProbeCount}`;
+) AS recent_results), MAX(COALESCE(run.last_heartbeat_at, 0), run.started_at) > ? - ${heartbeatTimeout})`;
+
+export async function recordServerHeartbeat(db, server) {
+  const saved = await query(db, `UPDATE server_runs SET last_heartbeat_at = ?
+    WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL`, now(), server.id, server.boot).run();
+  if (!saved.meta.changes) fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server run has ended');
+  return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+}
 
 export async function scheduleServerProbes(controller, env) {
   const scheduledAt = Math.floor(controller.scheduledTime / 1000);

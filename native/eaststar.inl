@@ -365,6 +365,27 @@ bool eastStarOutboxPending = false;
 bool eastStarOutboxSaving = false;
 std::chrono::steady_clock::time_point eastStarNextFlush;
 
+void ServiceEastStarHeartbeat(const std::string& base, const std::string& boot)
+{
+	static std::future<void> request;
+	static std::chrono::steady_clock::time_point nextBeat;
+	const auto currentTime = std::chrono::steady_clock::now();
+	if (currentTime < nextBeat || (request.valid() && request.wait_for(0ms) != std::future_status::ready))
+		return;
+	nextBeat = currentTime + 60s;
+	try
+	{
+		request = std::async(std::launch::async, [base, boot] {
+			const std::string body = "{}";
+			EastStarRequest(base + "/server/heartbeat", "POST", boot, {}, nullptr, 2500L, &body);
+		});
+	}
+	catch (const std::system_error& error)
+	{
+		spdlog::warn("Could not start EastStar heartbeat: {}", error.what());
+	}
+}
+
 void ServiceEastStarOutbox(const std::string& base, const std::string& currentBoot)
 {
 	if (eastStarOutboxTask.valid())

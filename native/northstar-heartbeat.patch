@@ -1,0 +1,17 @@
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -962,7 +962,12 @@
+ void MasterServerManager::ServiceEastStarPersistence()
+ {
+ 	if (EastStarGameServer() && *m_sOwnServerId)
+-		ServiceEastStarOutbox(Cvar_ns_masterserver_hostname->GetString(), EastStarBoot());
++	{
++		const auto boot = EastStarBoot();
++		const std::string base = Cvar_ns_masterserver_hostname->GetString();
++		ServiceEastStarHeartbeat(base, boot);
++		ServiceEastStarOutbox(base, boot);
++	}
+ }
+ 
+ bool MasterServerManager::IsEastStarOutboxSaving() const

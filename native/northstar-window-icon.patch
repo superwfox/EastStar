@@ -1,0 +1,85 @@
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -1,6 +1,7 @@
+ #include "masterserver/masterserver.h"
+ 
+ #include "engine/hoststate.h"
++#include "util/wininfo.h"
+ #include "dedicated/dedicated.h"
+ #include "masterserver/masterserver.h"
+ #include "server/auth/serverauthentication.h"
+@@ -163,6 +164,8 @@
+ static void __fastcall h_CHostState__FrameUpdate(CHostState* self, double flCurrentTime, float flFrameTime)
+ {
+ 	o_pCHostState__FrameUpdate(self, flCurrentTime, flFrameTime);
++	if (!IsDedicatedServer())
++		SetEastStarWindowIcon();
+ 
+ 	if (*g_pServerState == server_state_t::ss_active)
+ 	{
+diff --git a/launcher/primedev/util/wininfo.h b/launcher/primedev/util/wininfo.h
+--- a/launcher/primedev/util/wininfo.h
++++ b/launcher/primedev/util/wininfo.h
+@@ -1,4 +1,6 @@
+ #pragma once
+ 
+ extern HWND* g_gameHWND;
+ extern HMODULE g_NorthstarModule;
++
++void SetEastStarWindowIcon();
+diff --git a/launcher/primedev/util/wininfo.cpp b/launcher/primedev/util/wininfo.cpp
+--- a/launcher/primedev/util/wininfo.cpp
++++ b/launcher/primedev/util/wininfo.cpp
+@@ -1,9 +1,51 @@
++#include "core/vanilla.h"
++#include <filesystem>
++
+ AUTOHOOK_INIT()
+ 
+ HWND* g_gameHWND;
+ HMODULE g_NorthstarModule = 0;
+ 
++void SetEastStarWindowIcon()
++{
++	if (!g_pVanillaCompatibility || !g_pVanillaCompatibility->HasEastStarMenu() || !g_gameHWND || !*g_gameHWND || !g_NorthstarModule)
++		return;
++	static HWND appliedWindow = nullptr;
++	const HWND window = *g_gameHWND;
++	if (window == appliedWindow)
++		return;
++	DWORD process = 0;
++	if (!GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId())
++		return;
++
++	static const auto icons = [] {
++		struct { HICON large = nullptr; HICON small = nullptr; } result;
++		wchar_t modulePath[4096];
++		const DWORD length = GetModuleFileNameW(g_NorthstarModule, modulePath, _countof(modulePath));
++		if (!length || length >= _countof(modulePath))
++			return result;
++		const auto directory = std::filesystem::path(modulePath).parent_path().parent_path();
++		const auto executable = directory / L"EastStar Client.exe";
++		const HMODULE resources = LoadLibraryExW(executable.c_str(), nullptr,
++			LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
++		if (!resources)
++			return result;
++		// The client launcher already embeds the packaged EastStar icon as resource 101.
++		result.large = static_cast<HICON>(LoadImageW(resources, MAKEINTRESOURCEW(101), IMAGE_ICON,
++			GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
++		result.small = static_cast<HICON>(LoadImageW(resources, MAKEINTRESOURCEW(101), IMAGE_ICON,
++			GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
++		FreeLibrary(resources);
++		return result;
++	}();
++	if (icons.large)
++		PostMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icons.large));
++	if (icons.small || icons.large)
++		PostMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icons.small ? icons.small : icons.large));
++	appliedWindow = window;
++}
++
+ ON_DLL_LOAD("engine.dll", WinInfo, (CModule module))
+ {
+ 	g_gameHWND = module.Offset(0x7d88a0).RCast<HWND*>();
+ }

@@ -6,7 +6,7 @@ import {
 } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
-import { confirmServerProbe, handleProbeRunner, serverRunOnline } from './server-probes.mjs';
+import { confirmServerProbe, handleProbeRunner, recordServerHeartbeat, serverRunOnline } from './server-probes.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -151,7 +151,8 @@ export function createMaster(registry, starterData) {
         ON CONFLICT (server_id) DO UPDATE SET boot_id = excluded.boot_id, generation = excluded.generation,
           address = excluded.address, port = excluded.port, name = excluded.name, description = excluded.description, map = excluded.map,
           playlist = excluded.playlist, max_players = excluded.max_players, password_hash = excluded.password_hash, mods = excluded.mods,
-          started_at = excluded.started_at, stopped_at = NULL
+          started_at = excluded.started_at, stopped_at = NULL,
+          last_heartbeat_at = CASE WHEN server_runs.boot_id = excluded.boot_id THEN server_runs.last_heartbeat_at END
         WHERE excluded.generation > server_runs.generation OR
           (excluded.generation = server_runs.generation AND server_runs.stopped_at IS NULL)`,
       server.id, server.boot, ...values, server.id, server.boot)
@@ -167,8 +168,9 @@ export function createMaster(registry, starterData) {
     await requireUnbannedPlayer(db, uid);
     const id = params.get('server');
     const entry = await registeredServer(db, catalog, id);
+    const timestamp = now();
     const server = entry && await query(db, `SELECT run.* FROM server_runs AS run
-      WHERE run.server_id = ? AND ${serverRunOnline}`, id, now()).first();
+      WHERE run.server_id = ? AND ${serverRunOnline}`, id, timestamp, timestamp, timestamp).first();
     const secret = await registeredServerKey(env, entry);
     if (!server || !secret) fail(404, 'GAMESERVER_NOT_FOUND', 'The game server is unavailable');
     if (server.password_hash && !safeEqual(server.password_hash, await hash(`${secret}:${field(params.get('password') ?? '', 128)}`))) {
@@ -272,10 +274,11 @@ export function createMaster(registry, starterData) {
     const db = env.DB;
     try {
       if (path === '/client/servers' && request.method === 'GET') {
+        const timestamp = now();
         const { results } = await query(db, `SELECT run.*, application.status AS application_status,
           application.name AS approved_name, application.description AS approved_description, application.qq AS approved_qq
           FROM server_runs AS run LEFT JOIN server_applications AS application ON application.id = run.server_id
-          WHERE ${serverRunOnline} ORDER BY COALESCE(application.name, run.name)`, now()).all();
+          WHERE ${serverRunOnline} ORDER BY COALESCE(application.name, run.name)`, timestamp, timestamp, timestamp).all();
         const list = results.filter(server => catalog.has(server.server_id) || server.application_status === 'approved').map(server => {
           const managed = !catalog.has(server.server_id);
           return {
@@ -347,6 +350,7 @@ export function createMaster(registry, starterData) {
         }
         const server = await serverAuth(request, env, db);
         if (path === '/server/add_server' && request.method === 'POST') return await register(request, db, server, params);
+        if (path === '/server/heartbeat' && request.method === 'POST') return await recordServerHeartbeat(db, server);
         if (path === '/server/password' && request.method === 'POST') {
           const bytes = await readBody(request, 1024);
           const body = await new Response(bytes).json().catch(() => null);

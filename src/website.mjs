@@ -107,7 +107,7 @@ async function listCertified(db, catalog, showAddress) {
   const timestamp = now();
   const [applications, runs] = await db.batch([
     db.prepare("SELECT id, host, port, name, description, qq, type, updated_at FROM server_applications WHERE status = 'approved'"),
-    query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at,
+    query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at, run.last_heartbeat_at,
       probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at) AS probe_at,
       probe.confirmed_at AS probe_confirmed,
       (${serverRunOnline}) AS online,
@@ -119,7 +119,7 @@ async function listCertified(db, catalog, showAddress) {
         WHERE candidate.server_id = run.server_id AND candidate.boot_id = run.boot_id
         AND ${completedPeriodicProbe('candidate')}
         ORDER BY candidate.scheduled_at DESC LIMIT 1
-      ) AND run.stopped_at IS NULL`, timestamp, timestamp)
+      ) AND run.stopped_at IS NULL`, timestamp, timestamp, timestamp, timestamp)
   ]);
   const runtime = new Map(runs.results.map((run) => [run.server_id, run]));
   const published = [...catalog.values(), ...applications.results.filter((row) => !catalog.has(row.id))];
@@ -133,7 +133,8 @@ async function listCertified(db, catalog, showAddress) {
       qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: registered ? run.map : undefined,
       runtime: registered ? 'registered' : run ? 'stopped' : 'unregistered', lastRegisteredAt: run?.started_at,
       online: Boolean(run?.online),
-      updatedAt: Math.max(row.updated_at ?? 0, run?.started_at ?? 0, run?.stopped_at ?? 0, probe.lastProbedAt ?? 0) || null,
+      updatedAt: Math.max(row.updated_at ?? 0, run?.started_at ?? 0, run?.stopped_at ?? 0,
+        run?.last_heartbeat_at ?? 0, probe.lastProbedAt ?? 0) || null,
       ...probe
     };
   }).sort((left, right) => left.name.localeCompare(right.name));
