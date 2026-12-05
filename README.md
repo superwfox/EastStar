@@ -85,6 +85,10 @@ Cloudflare 直接提供静态文件，`/client/*`、`/server/*`、`/accounts/*` 
 
 在「我的服务器」编辑名称、简介和 QQ 群，保存后同步到官网和游戏服务器列表。名称计数器按专用服登记的 UTF-8 字节上限显示。填写的 QQ 群会附在游戏简介末尾。专用服控制台用 `/password` 设置并启用密码，或在 `/config` 中开关。密码由当前 Windows 用户加密保存在本机，同步到主服后即可生效。
 
+## 发布 CNB 客户端
+
+发布新版前提醒维护者将客户端 ZIP 的 CNB 上传副本命名为 `EastStar.release.zip`。固定直链会在最新的 Release 中按这个附件名查找。发布后打开直链确认能下载本版。[CNB 最新版 ZIP](https://cnb.cool/EastStarCNB/EastStar/-/releases/latest/download/EastStar.release.zip)
+
 ## 上游与许可证
 
 EastStar 基于 [Northstar](https://github.com/R2Northstar/Northstar)，初始玩家存档来自 [Atlas](https://github.com/R2Northstar/Atlas)。[Northstar 许可证](src/upstream/LICENSE-Northstar.txt) · [Atlas 许可证](src/upstream/LICENSE-Atlas.txt)
