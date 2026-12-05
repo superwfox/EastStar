@@ -189,8 +189,16 @@ index 850765e..c5fabf0 100644
  
  	bool noOriginStartup = false;
  	bool dedicated = false;
-@@ -435,23 +443,25 @@ int main(int argc, char* argv[])
+@@ -435,23 +443,33 @@ int main(int argc, char* argv[])
  	{
++		// Stock launcher.dll imports wsock32 by name. Resolve it from Windows before loading retail DLLs.
++		if (!dedicated && EastStarInstall::IsNested() && !LoadLibraryExW(L"wsock32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
++		{
++			MessageBoxW(nullptr, L"Could not load Windows' system wsock32.dll for the EastStar client.",
++				L"EastStar", MB_OK | MB_ICONERROR);
++			return 1;
++		}
++
  		PrependPath();
  
 -		if (!fs::exists("ns_startup_args.txt"))
@@ -220,7 +228,7 @@ index 850765e..c5fabf0 100644
  		hTier0Module = LoadLibraryExW(buffer, 0, LOAD_WITH_ALTERED_SEARCH_PATH);
  		if (!hTier0Module)
  		{
-@@ -470,7 +480,7 @@ int main(int argc, char* argv[])
+@@ -470,7 +488,7 @@ int main(int argc, char* argv[])
  			std::cout << "[*] Going to load the vanilla game" << std::endl;
  
  		std::cout << "[*] Loading launcher.dll" << std::endl;
@@ -233,7 +241,7 @@ diff --git a/nix/northstar-release-zip.nix b/nix/northstar-release-zip.nix
 index fad2dd9..3bc401b 100644
 --- a/nix/northstar-release-zip.nix
 +++ b/nix/northstar-release-zip.nix
-@@ -17,13 +17,14 @@ stdenv.mkDerivation (finalAttr: {
+@@ -17,13 +17,15 @@ stdenv.mkDerivation (finalAttr: {
    phases = [ "installPhase" ];
    installPhase = ''
      mkdir -p $out
@@ -244,6 +252,7 @@ index fad2dd9..3bc401b 100644
 -    chmod -R u+rwX $TMPDIR/northstar
 +    cp -r $src/. $TMPDIR/EastStar/
 +    chmod -R u+rwX $TMPDIR/EastStar
++    cp "$TMPDIR/EastStar/NorthstarLauncher.exe" "$TMPDIR/EastStar/Titanfall2.exe"
  
 -    cd $TMPDIR/northstar
 -    ${lib.getExe zip} -r $out/Northstar.release.v${finalAttr.version}.zip .

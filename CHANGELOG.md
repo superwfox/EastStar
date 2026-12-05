@@ -7,7 +7,8 @@ All notable changes to EastStar will be documented in this file.
 ### Changed
 - 举报用法和处理反馈改为聊天消息。`report` 和 `switch` 同时支持半角 `!` 与全角 `！` 前缀。
 - EastStar 多人大厅「開始遊戲」沿用原商店的金色标题。
-- `EastStar Client.exe` 检测到已安装的 Northstar 原版启动组件时，直接在 `Titanfall2.exe` 中加载 EastStar 配置。
+- `EastStar Client.exe` 优先启动同目录的 `Titanfall2.exe` 并加载 EastStar 配置，兼容保留游戏根目录中的 Northstar CN。LTS 保留 `NorthstarLauncher.exe` 供专用服使用。
+- 双模式主菜单取消本地连接后可重新发起 EastStar 大厅认证。退出 EastStar 后切换到官服多人或边境防御时，主动刷新 Respawn 多人许可。
 - EastStar 游戏窗口使用启动器内嵌的金色图标，适用于从 EA App 载入 EastStar 的启动方式。
 - 移除 EastStar 多人大厅的「商店」及其三个子入口。
 - 移除 EastStar 多人大厅「設定」下的「模组设置」按钮。

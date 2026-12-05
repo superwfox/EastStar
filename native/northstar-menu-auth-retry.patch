@@ -1,0 +1,604 @@
+diff --git a/launcher/primedev/client/clientauthhooks.cpp b/launcher/primedev/client/clientauthhooks.cpp
+index c4175a2..461fcba 100644
+--- a/launcher/primedev/client/clientauthhooks.cpp
++++ b/launcher/primedev/client/clientauthhooks.cpp
+@@ -2,6 +2,7 @@
+ #include "tier1/convar.h"
+ #include "client/r2client.h"
+ #include "core/vanilla.h"
++#include "squirrel/squirrel.h"
+ 
+ ConVar* Cvar_ns_has_agreed_to_send_token;
+ 
+@@ -11,6 +12,7 @@ const int AGREED_TO_SEND_TOKEN = 1;
+ const int DISAGREED_TO_SEND_TOKEN = 2;
+ 
+ static void (*__fastcall o_pAuthWithStryder)(void* a1) = nullptr;
++static const bool* s_stryderRequestInFlight = nullptr;
+ static void __fastcall h_AuthWithStryder(void* a1)
+ {
+ 	// don't attempt to do Atlas auth if we are in vanilla compatibility mode
+@@ -37,6 +39,25 @@ static void __fastcall h_AuthWithStryder(void* a1)
+ 	o_pAuthWithStryder(a1);
+ }
+ 
++ADD_SQFUNC("bool", NSRequestEastStarOfficialStryderAuth, "", "", ScriptContext::UI)
++{
++	bool started = false;
++	const auto* allowed = g_pCVar->FindVar("mp_allowed");
++	if (g_pVanillaCompatibility->HasEastStarMenu() && g_pVanillaCompatibility->GetVanillaCompatibility() &&
++		allowed && allowed->GetInt() == -1 && g_pLocalPlayerOriginToken && *g_pLocalPlayerOriginToken &&
++		o_pAuthWithStryder && s_stryderRequestInFlight && !*s_stryderRequestInFlight)
++	{
++		// The engine's periodic caller skips this request while its previous Stryder token is cached.
++		// Refresh through the original routine, retaining its checks, retry backoff and response handling.
++		o_pAuthWithStryder(nullptr);
++		started = *s_stryderRequestInFlight;
++		if (started)
++			spdlog::info("[EastStar official] Requested fresh Stryder authorization");
++	}
++	g_pSquirrel[context]->pushbool(sqvm, started);
++	return SQRESULT_NOTNULL;
++}
++
+ char* p3PToken;
+ 
+ static char* (*__fastcall o_pAuth3PToken)() = nullptr;
+@@ -56,6 +77,7 @@ ON_DLL_LOAD_CLIENT_RELIESON("engine.dll", ClientAuthHooks, ConVar, (CModule modu
+ {
+ 	o_pAuthWithStryder = module.Offset(0x1843A0).RCast<decltype(o_pAuthWithStryder)>();
+ 	HookAttach(&(PVOID&)o_pAuthWithStryder, (PVOID)h_AuthWithStryder);
++	s_stryderRequestInFlight = module.Offset(0x13978258).RCast<const bool*>();
+ 
+ 	o_pAuth3PToken = module.Offset(0x183760).RCast<decltype(o_pAuth3PToken)>();
+ 	HookAttach(&(PVOID&)o_pAuth3PToken, (PVOID)h_Auth3PToken);
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index ad7835d..38e7430 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -5,6 +5,7 @@
+ #include "core/tier0.h"
+ #include "core/vanilla.h"
+ #include "engine/r2engine.h"
++#include "engine/hoststate.h"
+ #include "mods/modmanager.h"
+ #include "shared/misccommands.h"
+ #include "util/utils.h"
+@@ -564,62 +565,188 @@ void MasterServerManager::RequestMainMenuPromos()
+ 	requestThread.detach();
+ }
+ 
++struct MasterServerManager::EastStarLocalLobbyAuth
++{
++	std::atomic_bool cancelled = false;
++	std::atomic_bool complete = false;
++	std::string failureReason = "Authentication Failed";
++	std::string token;
++	std::unique_ptr<char[]> pdata;
++	RemoteAuthData auth {};
++};
++
++static bool CanStartEastStarLocalLobby()
++{
++	return g_pVanillaCompatibility->HasEastStarMenu() && !g_pVanillaCompatibility->GetVanillaCompatibility() &&
++		EastStarEnabled() && g_pServerAuthentication && g_pServerState && *g_pServerState == server_state_t::ss_dead &&
++		g_pHostState && g_pHostState->m_iCurrentState == HostState_t::HS_RUN &&
++		g_pHostState->m_iNextState == HostState_t::HS_RUN;
++}
++
++bool MasterServerManager::BeginEastStarLocalLobbyAuth()
++{
++	if (!CanStartEastStarLocalLobby() || m_eastStarLocalLobbyAuth || !m_bOriginAuthWithMasterServerDone ||
++		!m_bOriginAuthWithMasterServerSuccessful || !g_pLocalPlayerUserID || !*g_pLocalPlayerUserID || !*m_sOwnClientAuthToken)
++		return false;
++
++	m_bHasPendingConnectionInfo = false;
++	m_eastStarConnectTicket.clear();
++	g_pCVar->FindVar("serverfilter")->SetValue("");
++	m_eastStarLocalLobbyAuth = std::make_shared<EastStarLocalLobbyAuth>();
++	RequestOwnServerAuth(g_pLocalPlayerUserID, m_sOwnClientAuthToken, m_eastStarLocalLobbyAuth);
++	return true;
++}
++
++int MasterServerManager::GetEastStarLocalLobbyAuthStatus() const
++{
++	const auto& request = m_eastStarLocalLobbyAuth;
++	if (!request)
++		return -1;
++	if (!request->complete)
++		return 0;
++	return request->token.empty() ? -1 : 1;
++}
++
++std::string MasterServerManager::GetEastStarLocalLobbyAuthError() const
++{
++	const auto& request = m_eastStarLocalLobbyAuth;
++	return request && request->complete ? request->failureReason : "Authentication Failed";
++}
++
++void MasterServerManager::CancelEastStarLocalLobbyAuth()
++{
++	if (!m_eastStarLocalLobbyAuth)
++		return;
++
++	m_eastStarLocalLobbyAuth->cancelled = true;
++	m_eastStarLocalLobbyAuth.reset();
++}
++
++bool MasterServerManager::OpenEastStarLocalLobby()
++{
++	if (GetEastStarLocalLobbyAuthStatus() != 1 || !CanStartEastStarLocalLobby())
++		return false;
++
++	auto request = std::move(m_eastStarLocalLobbyAuth);
++	if (!g_pLocalPlayerUserID || strcmp(request->auth.uid, g_pLocalPlayerUserID) != 0)
++		return false;
++
++	{
++		std::lock_guard<std::mutex> guard(g_pServerAuthentication->m_AuthDataMutex);
++		auto& authData = g_pServerAuthentication->m_RemoteAuthenticationData;
++		for (const auto& entry : authData)
++			delete[] entry.second.pdata;
++		authData.clear();
++		authData.emplace(request->token, request->auth);
++		request->pdata.release();
++	}
++
++	g_pCVar->FindVar("serverfilter")->SetValue(request->token.c_str());
++	if (auto* gamemode = g_pCVar->FindVar("mp_gamemode"); gamemode && strcmp(gamemode->GetString(), "solo") == 0)
++		gamemode->SetValue("tdm");
++
++	// The stock "map" command also waits for Origin/Stryder readiness, even for a local map.
++	// Use the existing authenticated listen-server transition used by the return-to-lobby path.
++	g_pServerAuthentication->m_bNeedLocalAuthForNewgame = true;
++	R2::SetCurrentPlaylist("tdm");
++	strcpy_s(g_pHostState->m_levelName, "mp_lobby");
++	g_pHostState->m_iNextState = HostState_t::HS_NEW_GAME;
++	spdlog::info("[EastStar auth] Starting the authenticated local lobby");
++	return true;
++}
++
+ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char* playerToken)
++{
++	RequestOwnServerAuth(uid, playerToken, {});
++}
++
++void MasterServerManager::RequestOwnServerAuth(const char* uid, const char* playerToken, std::shared_ptr<EastStarLocalLobbyAuth> menuAuth)
+ {
+ 	// dont wait, just stop if we're trying to do 2 auth requests at once
+-	if (m_bAuthenticatingWithGameServer || g_pVanillaCompatibility->GetVanillaCompatibility())
++	if ((!menuAuth && m_bAuthenticatingWithGameServer) || g_pVanillaCompatibility->GetVanillaCompatibility())
+ 		return;
+ 
+-	m_bAuthenticatingWithGameServer = true;
+-	m_bScriptAuthenticatingWithGameServer = true;
+-	m_bSuccessfullyAuthenticatedWithGameServer = false;
+-	m_sAuthFailureReason = "Authentication Failed";
++	if (!menuAuth)
++	{
++		m_bAuthenticatingWithGameServer = true;
++		m_bScriptAuthenticatingWithGameServer = true;
++		m_bSuccessfullyAuthenticatedWithGameServer = false;
++		m_sAuthFailureReason = "Authentication Failed";
++	}
+ 
+ 	std::string uidStr(uid);
+ 	std::string tokenStr(playerToken);
++	std::string origin(Cvar_ns_masterserver_hostname->GetString());
++	const bool eastStar = EastStarEnabled();
+ 
+ 	std::thread requestThread(
+-		[this, uidStr, tokenStr]()
++		[this, uidStr, tokenStr, origin, eastStar, menuAuth = std::move(menuAuth)]()
+ 		{
+-			if (EastStarEnabled())
++			CURL* curl = nullptr;
++			ScopeGuard cleanup(
++				[&]
++				{
++					if (curl)
++						curl_easy_cleanup(curl);
++					if (menuAuth)
++					{
++						menuAuth->complete = true;
++						return;
++					}
++					if (m_bNewgameAfterSelfAuth)
++					{
++						Cbuf_AddText(Cbuf_GetCurrentPlayer(), "ns_end_reauth_and_leave_to_lobby", cmd_source_t::kCommandSrcCode);
++						m_bNewgameAfterSelfAuth = false;
++					}
++					m_bAuthenticatingWithGameServer = false;
++					m_bScriptAuthenticatingWithGameServer = false;
++				});
++
++			if (eastStar)
+ 			{
+ 				while (m_bSavingPersistentData)
++				{
++					if (menuAuth && menuAuth->cancelled)
++						return;
+ 					Sleep(100);
++				}
+ 			}
+ 
+-			CURL* curl = curl_easy_init();
++			if (menuAuth && menuAuth->cancelled)
++				return;
++			curl = curl_easy_init();
++			if (!curl)
++				return;
+ 			SetCommonHttpClientOptions(curl);
++			if (menuAuth)
++			{
++				curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
++				curl_easy_setopt(curl, CURLOPT_VERBOSE, 0L);
++				curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
++				curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &menuAuth->cancelled);
++				curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, +[](void* data, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
++					return static_cast<std::atomic_bool*>(data)->load() ? 1 : 0;
++				});
++			}
+ 
+ 			std::string readBuffer;
+ 			curl_easy_setopt(
+ 				curl,
+ 				CURLOPT_URL,
+-				fmt::format("{}/client/auth_with_self?id={}&playerToken={}", Cvar_ns_masterserver_hostname->GetString(), uidStr, tokenStr)
+-					.c_str());
++				fmt::format("{}/client/auth_with_self?id={}&playerToken={}", origin, uidStr, tokenStr).c_str());
+ 			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "POST");
+ 			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteToStringBufferCallback);
+ 			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &readBuffer);
+ 
+ 			CURLcode result = curl_easy_perform(curl);
+-			ScopeGuard cleanup(
+-				[&]
+-				{
+-					m_bAuthenticatingWithGameServer = false;
+-					m_bScriptAuthenticatingWithGameServer = false;
+-
+-					if (m_bNewgameAfterSelfAuth)
+-					{
+-						// pretty sure this is threadsafe?
+-						Cbuf_AddText(Cbuf_GetCurrentPlayer(), "ns_end_reauth_and_leave_to_lobby", cmd_source_t::kCommandSrcCode);
+-						m_bNewgameAfterSelfAuth = false;
+-					}
+-
+-					curl_easy_cleanup(curl);
+-				});
++			if (menuAuth && menuAuth->cancelled)
++				return;
++			auto& failureReason = menuAuth ? menuAuth->failureReason : m_sAuthFailureReason;
+ 
+ 			if (result == CURLcode::CURLE_OK)
+ 			{
+-				m_bSuccessfullyConnected = true;
++				if (!menuAuth)
++					m_bSuccessfullyConnected = true;
+ 
+ 				rapidjson_document authInfoJson;
+ 				authInfoJson.Parse(readBuffer.c_str());
+@@ -643,24 +770,25 @@ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char*
+ 					spdlog::error("Failed reading masterserver response: got fastify error response");
+ 					spdlog::error(readBuffer);
+ 
+-					if (authInfoJson["error"].HasMember("msg"))
+-						m_sAuthFailureReason = authInfoJson["error"]["msg"].GetString();
+-					else if (authInfoJson["error"].HasMember("enum"))
+-						m_sAuthFailureReason = authInfoJson["error"]["enum"].GetString();
++					const auto& error = authInfoJson["error"];
++					if (error.IsObject() && error.HasMember("msg") && error["msg"].IsString())
++						failureReason = error["msg"].GetString();
++					else if (error.IsObject() && error.HasMember("enum") && error["enum"].IsString())
++						failureReason = error["enum"].GetString();
+ 					else
+-						m_sAuthFailureReason = "No error message provided";
++						failureReason = "No error message provided";
+ 
+ 					return;
+ 				}
+ 
+-				if (!authInfoJson["success"].IsTrue())
++				if (!authInfoJson.HasMember("success") || !authInfoJson["success"].IsTrue())
+ 				{
+ 					spdlog::error("Authentication with masterserver failed: \"success\" is not true");
+ 					return;
+ 				}
+ 
+-				if (!authInfoJson.HasMember("success") || !authInfoJson.HasMember("id") || !authInfoJson["id"].IsString() ||
+-					!authInfoJson.HasMember("authToken") || !authInfoJson["authToken"].IsString() ||
++				if (!authInfoJson.HasMember("id") || !authInfoJson["id"].IsString() ||
++					!authInfoJson.HasMember("authToken") || !authInfoJson["authToken"].IsString() || !authInfoJson["authToken"].GetStringLength() ||
+ 					!authInfoJson.HasMember("persistentData") || !authInfoJson["persistentData"].IsArray())
+ 				{
+ 					spdlog::error("Failed reading masterserver authentication response: malformed json object");
+@@ -669,12 +797,12 @@ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char*
+ 
+ 				RemoteAuthData newAuthData {};
+ 				strncpy_s(newAuthData.uid, sizeof(newAuthData.uid), authInfoJson["id"].GetString(), sizeof(newAuthData.uid) - 1);
+-				if (EastStarEnabled())
++				if (eastStar)
+ 					strcpy_s(newAuthData.title, sizeof(newAuthData.title), ReadEastStarTitle(authInfoJson));
+ 
+ 				newAuthData.pdataSize = authInfoJson["persistentData"].GetArray().Size();
+-				newAuthData.pdata = new char[newAuthData.pdataSize];
+-				// memcpy(newAuthData.pdata, authInfoJson["persistentData"].GetString(), newAuthData.pdataSize);
++				auto pdata = std::make_unique<char[]>(newAuthData.pdataSize);
++				newAuthData.pdata = pdata.get();
+ 
+ 				int i = 0;
+ 				// note: persistentData is a uint8array because i had problems getting strings to behave, it sucks but it's just how it be
+@@ -690,19 +818,27 @@ void MasterServerManager::AuthenticateWithOwnServer(const char* uid, const char*
+ 					newAuthData.pdata[i++] = static_cast<char>(byte.GetUint());
+ 				}
+ 
++				if (menuAuth)
++				{
++					menuAuth->auth = newAuthData;
++					menuAuth->pdata = std::move(pdata);
++					menuAuth->token = authInfoJson["authToken"].GetString();
++					return;
++				}
++
+ 				std::lock_guard<std::mutex> guard(g_pServerAuthentication->m_AuthDataMutex);
+ 				g_pServerAuthentication->m_RemoteAuthenticationData.clear();
+ 				g_pServerAuthentication->m_RemoteAuthenticationData.insert(
+ 					std::make_pair(authInfoJson["authToken"].GetString(), newAuthData));
++				pdata.release();
+ 
+ 				m_bSuccessfullyAuthenticatedWithGameServer = true;
+ 			}
+ 			else
+ 			{
+ 				spdlog::error("Failed authenticating with own server: error {}", curl_easy_strerror(result));
+-				m_bSuccessfullyConnected = false;
+-				m_bSuccessfullyAuthenticatedWithGameServer = false;
+-				m_bScriptAuthenticatingWithGameServer = false;
++				if (!menuAuth)
++					m_bSuccessfullyConnected = false;
+ 			}
+ 		});
+ 
+diff --git a/launcher/primedev/masterserver/masterserver.h b/launcher/primedev/masterserver/masterserver.h
+index 33a4bee..c6f7d16 100644
+--- a/launcher/primedev/masterserver/masterserver.h
++++ b/launcher/primedev/masterserver/masterserver.h
+@@ -7,6 +7,7 @@
+ #include <cstring>
+ #include <future>
+ #include <atomic>
++#include <memory>
+ #include <ctime>
+ #include <unordered_set>
+ 
+@@ -131,6 +132,11 @@ public:
+ 
+ 	std::unordered_set<std::string> m_handledServerConnections;
+ 
++private:
++	struct EastStarLocalLobbyAuth;
++	std::shared_ptr<EastStarLocalLobbyAuth> m_eastStarLocalLobbyAuth;
++	void RequestOwnServerAuth(const char* uid, const char* playerToken, std::shared_ptr<EastStarLocalLobbyAuth> menuAuth);
++
+ public:
+ 	MasterServerManager();
+ 
+@@ -139,6 +145,11 @@ public:
+ 	void RequestMainMenuPromos();
+ 	void AuthenticateOriginWithMasterServer(const char* uid, const char* originToken);
+ 	void AuthenticateWithOwnServer(const char* uid, const char* playerToken);
++	bool BeginEastStarLocalLobbyAuth();
++	int GetEastStarLocalLobbyAuthStatus() const;
++	std::string GetEastStarLocalLobbyAuthError() const;
++	bool OpenEastStarLocalLobby();
++	void CancelEastStarLocalLobbyAuth();
+ 	void AuthenticateWithServer(const char* uid, const char* playerToken, RemoteServerInfo server, const char* password, bool prepareEastStar = false);
+ 	void WritePlayerPersistentData(const char* playerId, const char* pdata, size_t pdataSize,
+ 		const std::string& session = {}, uint64_t sequence = 0, bool finalSave = false);
+diff --git a/launcher/primedev/scripts/client/scriptmodmenu.cpp b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+index d846ebd..3a5b491 100644
+--- a/launcher/primedev/scripts/client/scriptmodmenu.cpp
++++ b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+@@ -11,6 +11,8 @@
+ 
+ enum class EastStarMenuTarget : int { None, OfficialMultiplayer, FrontierDefense, EastStar };
+ static EastStarMenuTarget s_pendingMenuTarget = EastStarMenuTarget::None;
++static int* s_multiplayerPermissionRequestHandle = nullptr;
++static void (*s_cancelEngineHttpRequest)(int) = nullptr;
+ 
+ static void DisableOfficialCommunitiesForEastStar()
+ {
+@@ -39,6 +41,7 @@ static void PrepareEastStarOfficialConnection()
+ 	}
+ 
+ 	auto* master = g_pMasterServerManager;
++	master->CancelEastStarLocalLobbyAuth();
+ 	master->SyncEastStarLocalPersistence(true);
+ 	master->m_eastStarConnectTicket.clear();
+ 	master->m_currentServer.reset();
+@@ -74,7 +77,8 @@ AUTOHOOK(EastStarSilentConnect, engine.dll + 0x76F00, int*, __fastcall, (int64_t
+ 
+ ON_DLL_LOAD_CLIENT_RELIESON("engine.dll", EastStarOfficialConnection, (ConCommand, ConVar), (CModule module))
+ {
+-	NOTE_UNUSED(module);
++	s_multiplayerPermissionRequestHandle = module.Offset(0x8AADD8).RCast<int*>();
++	s_cancelEngineHttpRequest = module.Offset(0x16FDE0).RCast<decltype(s_cancelEngineHttpRequest)>();
+ 	AUTOHOOK_DISPATCH()
+ }
+ 
+@@ -98,7 +102,7 @@ ADD_SQFUNC("bool", NSQueueEastStarMenuTarget, "int target", "", ScriptContext::U
+ 	auto* master = g_pMasterServerManager;
+ 	if (!g_pVanillaCompatibility->HasEastStarMenu() || !(official || target == EastStarMenuTarget::EastStar) ||
+ 		s_pendingMenuTarget != EastStarMenuTarget::None || !g_pServerState || *g_pServerState != server_state_t::ss_dead ||
+-		master->m_bOriginAuthWithMasterServerInProgress || master->m_bScriptAuthenticatingWithGameServer ||
++		master->m_bScriptAuthenticatingWithGameServer ||
+ 		official == g_pVanillaCompatibility->GetVanillaCompatibility())
+ 	{
+ 		g_pSquirrel[context]->pushbool(sqvm, false);
+@@ -106,7 +110,19 @@ ADD_SQFUNC("bool", NSQueueEastStarMenuTarget, "int target", "", ScriptContext::U
+ 	}
+ 
+ 	if (official)
++	{
++		// A permission request queued with the community endpoint disabled can remain pending
++		// after the local lobby closes. Release it so the engine can request permission again.
++		const auto* permission = g_pCVar->FindVar("mp_allowed");
++		if (permission && permission->GetInt() == -1 && s_multiplayerPermissionRequestHandle && s_cancelEngineHttpRequest &&
++			*s_multiplayerPermissionRequestHandle != 0)
++		{
++			s_cancelEngineHttpRequest(*s_multiplayerPermissionRequestHandle);
++			*s_multiplayerPermissionRequestHandle = 0;
++			spdlog::info("[EastStar official] Cleared the previous multiplayer permission request");
++		}
+ 		PrepareEastStarOfficialConnection();
++	}
+ 	else
+ 	{
+ 		DisableOfficialCommunitiesForEastStar();
+diff --git a/launcher/primedev/scripts/client/scriptserverbrowser.cpp b/launcher/primedev/scripts/client/scriptserverbrowser.cpp
+index d999d49..7730206 100644
+--- a/launcher/primedev/scripts/client/scriptserverbrowser.cpp
++++ b/launcher/primedev/scripts/client/scriptserverbrowser.cpp
+@@ -153,6 +153,38 @@ ADD_SQFUNC("void", NSEastStarSyncLocalInbox, "", "", ScriptContext::UI)
+ 	return SQRESULT_NULL;
+ }
+ 
++ADD_SQFUNC("bool", NSBeginEastStarLocalLobbyAuth, "", "", ScriptContext::UI)
++{
++	g_pSquirrel[context]->pushbool(sqvm, g_pMasterServerManager->BeginEastStarLocalLobbyAuth());
++	return SQRESULT_NOTNULL;
++}
++
++ADD_SQFUNC("int", NSGetEastStarLocalLobbyAuthStatus, "", "", ScriptContext::UI)
++{
++	g_pSquirrel[context]->pushinteger(sqvm, g_pMasterServerManager->GetEastStarLocalLobbyAuthStatus());
++	return SQRESULT_NOTNULL;
++}
++
++ADD_SQFUNC("string", NSGetEastStarLocalLobbyAuthError, "", "", ScriptContext::UI)
++{
++	auto error = g_pMasterServerManager->GetEastStarLocalLobbyAuthError();
++	g_pSquirrel[context]->pushstring(sqvm, error.c_str());
++	return SQRESULT_NOTNULL;
++}
++
++ADD_SQFUNC("void", NSCancelEastStarLocalLobbyAuth, "", "", ScriptContext::UI)
++{
++	NOTE_UNUSED(sqvm);
++	g_pMasterServerManager->CancelEastStarLocalLobbyAuth();
++	return SQRESULT_NULL;
++}
++
++ADD_SQFUNC("bool", NSOpenEastStarLocalLobby, "", "", ScriptContext::UI)
++{
++	g_pSquirrel[context]->pushbool(sqvm, g_pMasterServerManager->OpenEastStarLocalLobby());
++	return SQRESULT_NOTNULL;
++}
++
+ ADD_SQFUNC("string", NSGetAuthFailReason, "", "", ScriptContext::UI)
+ {
+ 	g_pSquirrel[context]->pushstring(sqvm, g_pMasterServerManager->m_sAuthFailureReason.c_str(), -1);
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+index 6ccc0f0..31ff8c3 100644
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+@@ -679,8 +679,16 @@ void function LaunchEastStarMenuTarget( int target )
+ 	if ( target != eEastStarMenuTarget.EASTSTAR )
+ 	{
+ 		float deadline = Time() + 15.0
++		float nextRefresh = Time()
++		if ( GetConVarInt( "mp_allowed" ) == -1 && Origin_IsEnabled() && Origin_IsOnline() )
++			Origin_RequestTicket()
+ 		while ( GetConVarInt( "mp_allowed" ) == -1 && ( !Origin_IsEnabled() || Origin_IsOnline() ) && Time() < deadline )
+ 		{
++			if ( Time() >= nextRefresh )
++			{
++				NSRequestEastStarOfficialStryderAuth()
++				nextRefresh = Time() + 2.0
++			}
+ 			WaitFrame()
+ 			if ( GetTopNonDialogMenu() != file.menu )
+ 				return
+@@ -750,7 +758,7 @@ bool function AuthenticateWithEastStarMaster( DialogData progress )
+ 		errorMessage = "EastStar authentication failed. See the console for details."
+ 	else
+ 	{
+-		printt( "[EastStar auth] Player authenticated; opening the community lobby." )
++		printt( "[EastStar auth] Player authenticated; requesting local lobby authorization." )
+ 		return true
+ 	}
+ 
+@@ -768,6 +776,51 @@ void function ShowEastStarMenuError( string message )
+ 	OpenDialog( dialogData )
+ }
+ 
++void function TryConnectEastStarLocalLobby( DialogData progress )
++{
++	OnThreadEnd(
++		function() : ()
++		{
++			NSCancelEastStarLocalLobbyAuth()
++		}
++	)
++
++	if ( !AuthenticateWithEastStarMaster( progress ) || !IsDialogActive( progress ) )
++		return
++
++	if ( !NSBeginEastStarLocalLobbyAuth() )
++	{
++		CloseActiveMenu()
++		ShowEastStarMenuError( "The EastStar lobby could not start yet. Please try again." )
++		return
++	}
++
++	float deadline = Time() + 20.0
++	int status = NSGetEastStarLocalLobbyAuthStatus()
++	while ( status == 0 && Time() < deadline )
++	{
++		WaitFrame()
++		if ( file.stopNSLocalAuth || !IsDialogActive( progress ) )
++			return
++		status = NSGetEastStarLocalLobbyAuthStatus()
++	}
++
++	if ( file.stopNSLocalAuth || !IsDialogActive( progress ) )
++		return
++
++	string reason = ""
++	if ( status == 0 )
++		reason = "EastStar local lobby authentication timed out. Please try again."
++	else if ( status < 0 )
++		reason = NSGetEastStarLocalLobbyAuthError()
++	else if ( !NSOpenEastStarLocalLobby() )
++		reason = "The EastStar lobby could not start yet. Please try again."
++
++	CloseActiveMenu()
++	if ( reason != "" )
++		ShowEastStarMenuError( reason )
++}
++
+ void function TryAuthWithLocalServer( bool authenticateEastStar = false )
+ {
+ 	file.stopNSLocalAuth = false
+@@ -781,8 +834,11 @@ void function TryAuthWithLocalServer( bool authenticateEastStar = false )
+ 
+ 	OpenDialog( dialogData )
+ 
+-	if ( authenticateEastStar && !AuthenticateWithEastStarMaster( dialogData ) )
++	if ( authenticateEastStar )
++	{
++		TryConnectEastStarLocalLobby( dialogData )
+ 		return
++	}
+ 
+ 	NSTryAuthWithLocalServer()
+ 	while ( NSIsAuthenticatingWithServer() )
+@@ -822,6 +878,7 @@ void function TryAuthWithLocalServer( bool authenticateEastStar = false )
+ void function CancelNSLocalAuth()
+ {
+ 	file.stopNSLocalAuth = true
++	NSCancelEastStarLocalLobbyAuth()
+ }
+ 
+ void function OnPlayMPButton_Activate( var button )

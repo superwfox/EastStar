@@ -4,15 +4,15 @@ EastStar 是基于 Northstar 的《泰坦陨落 2》社区项目。玩家可以�
 
 ## 安装游戏客户端
 
-从 [Releases](https://github.com/superwfox/EastStar/releases/latest) 下载 LTS ZIP，将包中的 `EastStar` 和 `bin` 文件夹一起解压到含有 `Titanfall2.exe` 的游戏根目录，合并现有的 `bin` 文件夹。安装完成后的主要文件如下。
+从 [Releases](https://github.com/superwfox/EastStar/releases/latest) 下载 LTS ZIP，把包中的 `EastStar` 文件夹解压到含有原版 `Titanfall2.exe` 的游戏根目录。
 
 ```text
 Titanfall 2/
 ├── Titanfall2.exe
-├── bin/x64_retail/wsock32.dll
 ├── r2/
 └── EastStar/
     ├── EastStar Client.exe
+    ├── Titanfall2.exe
     ├── NorthstarLauncher.exe
     ├── EastStarDedicatedServerStart.bat
     ├── prepare-dedicated.ps1
@@ -21,15 +21,15 @@ Titanfall 2/
     └── R2Northstar/
 ```
 
-`EastStar` 文件夹与 `Titanfall2.exe` 同级。双击子目录中的 `EastStar Client.exe` 启动游戏。
+`EastStar` 文件夹与原版 `Titanfall2.exe` 同级。双击 `EastStar Client.exe` 会启动子目录中的 `Titanfall2.exe`，并加载 `EastStar/R2Northstar`。已安装 Northstar CN 的玩家可以保留原有文件。
 
-LTS ZIP 已包含 Northstar 的 `bin/x64_retail/wsock32.dll`。在 Windows 上，`EastStar Client.exe` 可通过它使用 `Titanfall2.exe` 加载 EastStar。也可在 EA App 填写以下启动参数，从游戏库或邀请启动 EastStar。
+若要从 EA App 或 Steam 游戏库启动，另外手动合并 LTS ZIP 内的 `bin/x64_retail/wsock32.dll`，并在平台填写以下启动参数。已有同名代理时，请先备份再合并。
 
 ```text
 -northstar -profile=EastStar/R2Northstar -eaststar-menu -multiple
 ```
 
-退出游戏和专用服后，可将新版 ZIP 覆盖到游戏根目录。若已有其他启动器的同名 `wsock32.dll`，请先备份该文件。旧版文件仍散放在游戏根目录，或旧安装包留下了白图标的快捷方式时，先运行新版 `sweep.bat`，再解压 LTS ZIP。脚本会列出旧启动组件和实验目录，输入 Y 后移至游戏目录旁的 `EastStar-Sweep-*` 备份。恢复时按备份中的相对路径移回即可。原版游戏文件及旧 `R2Northstar` 中的 Mod 和插件会原地保留，脚本会列出 Mod 和插件的迁移命令。
+退出游戏和专用服后，可用新版 ZIP 中的 `EastStar` 文件夹覆盖安装。需要归档旧 EastStar 启动组件时，可运行 `sweep.bat` 并核对清单。输入 Y 后，选中的旧组件会移至游戏目录旁的 `EastStar-Sweep-*` 备份。恢复时按备份中的相对路径移回即可。原版游戏文件及旧 `R2Northstar` 中的 Mod 和插件会原地保留，脚本会列出 Mod 和插件的迁移命令。
 
 ## 运行专用服
 

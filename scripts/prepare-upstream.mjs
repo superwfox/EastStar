@@ -62,8 +62,9 @@ for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.pat
   'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch',
   'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch',
   'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch',
-  'northstar-match-setup.patch']) {
-  git(target, 'apply', join(root, 'native', filename));
+  'northstar-match-setup.patch', 'northstar-menu-auth-retry.patch']) {
+  // Upstream includes CRLF files whose patch context must retain the carriage returns.
+  git(target, '-c', 'core.whitespace=cr-at-eol', 'apply', join(root, 'native', filename));
 }
 if (verify) {
   console.log(`EastStar patches apply to Northstar ${tag} (${commit}).`);
