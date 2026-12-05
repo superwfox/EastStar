@@ -1,0 +1,295 @@
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/_loadouts_mp.gnut b/mods/Northstar.CustomServers/mod/scripts/vscripts/_loadouts_mp.gnut
+index 0eb4049..c3060c2 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/_loadouts_mp.gnut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/_loadouts_mp.gnut
+@@ -6,6 +6,7 @@ global function SetWeaponDropsEnabled
+ 
+ global function AddCallback_OnTryGetTitanLoadout
+ global function GetTitanLoadoutForPlayer
++global function EastStarTitan_SetSelectionCallback
+ 
+ global struct sTryGetTitanLoadoutCallbackReturn
+ {
+@@ -23,6 +24,7 @@ struct
+ 	array<TryGetTitanLoadoutCallbackType> onTryGetTitanLoadoutCallbacks
+ 
+ 	array<entity> dirtyLoadouts
++	bool functionref( entity, int ) eastStarTitanSelectionCallback
+ } file
+ 
+ void function SvLoadoutsMP_Init()
+@@ -128,6 +130,11 @@ bool function ClientCommandCallback_RequestPilotLoadout( entity player, array<st
+ 	return true
+ }
+ 
++void function EastStarTitan_SetSelectionCallback( bool functionref( entity, int ) callback )
++{
++	file.eastStarTitanSelectionCallback = callback
++}
++
+ bool function ClientCommandCallback_RequestTitanLoadout( entity player, array<string> args )
+ {
+ 	if ( args.len() != 1 )
+@@ -135,8 +142,19 @@ bool function ClientCommandCallback_RequestTitanLoadout( entity player, array<st
+ 
+ 	print( player + " RequestTitanLoadoutLoadout " + args[ 0 ] )
+ 
+-	// insecure, could be used to set invalid spawnloadout index potentially
+-	SetPersistentSpawnLoadoutIndex( player, "titan", args[ 0 ].tointeger() )
++	int index
++	try
++	{
++		index = args[ 0 ].tointeger()
++	}
++	catch ( ex )
++	{
++		return true
++	}
++	if ( !IsValidTitanLoadoutIndex( index ) || ( file.eastStarTitanSelectionCallback != null && !file.eastStarTitanSelectionCallback( player, index ) ) )
++		return true
++
++	SetPersistentSpawnLoadoutIndex( player, "titan", index )
+ 
+ 	if ( !IsLobby() )
+ 		EarnMeterMP_SetTitanLoadout( player )
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/sh_mp_utility.gnut b/mods/Northstar.CustomServers/mod/scripts/vscripts/sh_mp_utility.gnut
+index 431fca4..e6cce75 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/sh_mp_utility.gnut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/sh_mp_utility.gnut
+@@ -5,6 +5,7 @@ globalize_all_functions
+ struct
+ {
+ 	table<string, table<string, int> > mapModeScoreLimits
++	bool functionref( entity ) eastStarWarmupSpectatorCallback = null
+ } file
+ 
+ int function GetRoundScoreLimit_FromPlaylist()
+@@ -126,10 +127,24 @@ bool function IsRespawnAvailable( entity player )
+ 	return ( level.nv.respawnAvailableBits & elimMask ) != 0
+ }
+ 
++#if SERVER
++	void function EastStarWarmup_SetSpectatorCallback( bool functionref( entity ) callback )
++	{
++		file.eastStarWarmupSpectatorCallback = callback
++	}
++
++	bool function EastStarWarmup_IsWaiting( entity player )
++	{
++		return file.eastStarWarmupSpectatorCallback != null && file.eastStarWarmupSpectatorCallback( player )
++	}
++#endif
++
+ bool function IsPrivateMatchSpectator( entity player )
+ {
+ 	// JFS
+ 	#if SERVER
++		if ( EastStarWarmup_IsWaiting( player ) )
++			return true
+ 		if ( !player.p.clientScriptInitialized )
+ 			return false
+ 	#endif
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype_mp.gnut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype_mp.gnut
+index a1853fc..cdef9b3 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype_mp.gnut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype_mp.gnut
+@@ -8,6 +8,8 @@ global function CodeCallback_OnPlayerKilled
+ global function DecideRespawnPlayer
+ global function RespawnAsPilot
+ global function RespawnAsTitan
++global function EastStarTitan_SetSpawnCallback
++global function EastStarTitan_ReplaceAtLanding
+ global function TryGameModeAnnouncement
+ 
+ global function SetKillcamsEnabled
+@@ -16,6 +18,7 @@ global function SetPlayerDeathsHidden
+ global function TrackTitanDamageInPlayerGameStat
+ 
+ global function ShouldEntTakeDamage_SPMP
++global function EastStarTitan_SetSpawnProtectionCallback
+ global function GetTitanBuildTime
+ global function TitanPlayerHotDropsIntoLevel
+ global function SetGamemodeAllowsTeamSwitch
+@@ -37,6 +40,8 @@ struct
+ 	table<entity, float> playerChangeTeamTimeBuffer
+ 	bool gamemodeTeamSwitchEnabled = true
+ 	bool functionref( entity, bool ) eastStarSwitchRequestCallback
++	bool functionref( entity ) eastStarSpawnProtectionCallback
++	TitanLoadoutDef functionref( entity, TitanLoadoutDef ) eastStarTitanSpawnCallback
+ } file
+ 
+ void function BaseGametype_Init_MPSP()
+@@ -190,7 +195,7 @@ void function CodeCallback_OnClientConnectionCompleted( entity player )
+ 
+ 	svGlobal.levelEnt.Signal( "PlayerDidSpawn", { player = player } )
+ 
+-	if ( GetConVarBool( "ns_allow_spectators" ) )
++	if ( EastStarWarmup_IsWaiting( player ) || GetConVarBool( "ns_allow_spectators" ) )
+ 	{
+ 		if ( IsPrivateMatchSpectator( player ) )
+ 		{
+@@ -514,7 +519,7 @@ void function DecideRespawnPlayer( entity player )
+ void function RespawnAsPilot( entity player )
+ {
+ 	// respawn crash exploit hotfix
+-	if ( IsAlive( player ) )
++	if ( IsAlive( player ) || EastStarWarmup_IsWaiting( player ) )
+ 		return
+ 
+ 	player.RespawnPlayer( FindSpawnPoint( player, false, ( ShouldStartSpawn( player ) || Flag( "ForceStartSpawn" ) ) && !IsFFAGame() ) )
+@@ -523,7 +528,7 @@ void function RespawnAsPilot( entity player )
+ void function RespawnAsTitan( entity player, bool manualPosition = false )
+ {
+ 	// respawn crash exploit hotfix
+-	if ( IsAlive( player ) )
++	if ( IsAlive( player ) || EastStarWarmup_IsWaiting( player ) )
+ 		return
+ 
+ 	player.Signal( "PlayerRespawnStarted" )
+@@ -535,6 +540,8 @@ void function RespawnAsTitan( entity player, bool manualPosition = false )
+ 		spawnpoint = file.recalculateRespawnAsTitanStartPointCallback( player, spawnpoint )
+ 
+ 	TitanLoadoutDef titanLoadout = GetTitanLoadoutForPlayer( player )
++	if ( file.eastStarTitanSpawnCallback != null )
++		titanLoadout = file.eastStarTitanSpawnCallback( player, titanLoadout )
+ 
+ 	asset model = GetPlayerSettingsAssetForClassName( titanLoadout.setFile, "bodymodel" )
+ 	Attachment warpAttach = GetAttachmentAtTimeFromModel( model, "at_hotdrop_01", "offset", spawnpoint.GetOrigin(), spawnpoint.GetAngles(), 0 )
+@@ -620,6 +627,35 @@ void function RespawnAsTitan( entity player, bool manualPosition = false )
+  ██████     ██    ██ ███████ ██    ██       ██
+ */
+ 
++void function EastStarTitan_SetSpawnCallback( TitanLoadoutDef functionref( entity, TitanLoadoutDef ) callback )
++{
++	file.eastStarTitanSpawnCallback = callback
++}
++
++bool function EastStarTitan_ReplaceAtLanding( entity player, TitanLoadoutDef loadout )
++{
++	if ( !IsAlive( player ) || !player.IsTitan() || !IsValid( player.GetTitanSoul() ) || IsValid( player.GetParent() ) )
++		return false
++
++	entity newTitan = CreateAutoTitanForPlayer_FromTitanLoadout( player, loadout, player.GetOrigin(), player.GetAngles() )
++	DispatchSpawn( newTitan )
++	if ( !IsValid( newTitan.GetTitanSoul() ) || !IsValid( newTitan.GetTitanSoul().soul.batteryContainer ) )
++	{
++		player.SetPetTitan( null )
++		newTitan.Destroy()
++		return false
++	}
++
++	// Use the normal disembark/embark lifecycle without counting a death or awarding another Titanfall.
++	entity oldTitan = CreateAutoTitanForPlayer_ForTitanBecomesPilot( player )
++	DispatchSpawn( oldTitan )
++	TitanBecomesPilot( player, oldTitan )
++	oldTitan.Destroy()
++	PilotBecomesTitan( player, newTitan )
++	newTitan.Destroy()
++	return true
++}
++
+ void function TryGameModeAnnouncement( entity player ) // only putting this here because it's here in gametype_sp lol
+ {
+ 	Remote_CallFunction_NonReplay( player, "ServerCallback_GameModeAnnouncement" )
+@@ -751,8 +787,16 @@ bool function ClientCommandCallbackChangeTeam( entity player, array<string> args
+ 
+ // stuff to change later
+ 
++void function EastStarTitan_SetSpawnProtectionCallback( bool functionref( entity ) callback )
++{
++	file.eastStarSpawnProtectionCallback = callback
++}
++
+ bool function ShouldEntTakeDamage_SPMP( entity ent, var damageInfo )
+ {
++	if ( file.eastStarSpawnProtectionCallback != null && ent.IsPlayer() && file.eastStarSpawnProtectionCallback( ent ) )
++		return false
++
+ 	// dropships are immune to being crushed
+ 	if ( ( IsDropship( ent ) || IsEvacDropship( ent ) ) && IsTitanCrushDamage( damageInfo ) )
+ 		return false
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
+index 827147a..074851a 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_codecallbacks.gnut
+@@ -25,6 +25,7 @@ global function SetTitanMeterGainScale
+ #endif
+ 
+ global function EastStarBalance_SetDamageCallback
++global function EastStarTitan_SetDamageCallback
+ 
+ struct AccumulatedDamageData
+ {
+@@ -48,6 +49,7 @@ struct
+ 	table<entity, AccumulatedDamageData> playerAccumulatedDamageData
+ 	array<void functionref( entity )> weaponDroppedCallbacks
+ 	void functionref( entity, entity, float ) eastStarBalanceDamageCallback
++	void functionref( entity, entity ) eastStarTitanDamageCallback
+ } file
+ 
+ void function EastStarBalance_SetDamageCallback( void functionref( entity, entity, float ) callback )
+@@ -55,6 +57,11 @@ void function EastStarBalance_SetDamageCallback( void functionref( entity, entit
+ 	file.eastStarBalanceDamageCallback = callback
+ }
+ 
++void function EastStarTitan_SetDamageCallback( void functionref( entity, entity ) callback )
++{
++	file.eastStarTitanDamageCallback = callback
++}
++
+ void function CodeCallback_Init()
+ {
+ 	file.ShouldGiveTimerCreditGameModeRules = ShouldGiveTimerCredit_Default
+@@ -340,6 +347,8 @@ void function CodeCallback_DamagePlayerOrNPC( entity ent, var damageInfo )
+ 			float healthDamage = max( 0.0, healthBeforeDamage - remainingHealth )
+ 			file.eastStarBalanceDamageCallback( attacker, ent, healthDamage + max( 0.0, float( titanDamage.shieldDamage ) ) )
+ 		}
++		if ( file.eastStarTitanDamageCallback != null && ( DamageInfo_GetDamage( damageInfo ) > 0 || titanDamage.shieldDamage > 0 ) )
++			file.eastStarTitanDamageCallback( attacker, ent )
+ 		if ( DamageInfo_GetDamage( damageInfo ) == 0 && entIsTitan )
+ 		{
+ 			EarnMeterDamageConversion( damageInfo, attacker, ent, 0, titanDamage )
+@@ -383,6 +392,8 @@ void function CodeCallback_DamagePlayerOrNPC( entity ent, var damageInfo )
+ 			}
+ 		}
+ 
++		if ( file.eastStarTitanDamageCallback != null && attackerIsPlayer && ( DamageInfo_GetDamage( damageInfo ) > 0 || titanDamage.shieldDamage > 0 ) )
++			file.eastStarTitanDamageCallback( attacker, ent )
+ 		if ( attackerIsPlayer )
+ 			PlayerDamageFeedback( ent, damageInfo )
+ 	}
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/gamemodes/_gamemode_ttdm.nut b/mods/Northstar.CustomServers/mod/scripts/vscripts/gamemodes/_gamemode_ttdm.nut
+index 8d31e87..78f459f 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/gamemodes/_gamemode_ttdm.nut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/gamemodes/_gamemode_ttdm.nut
+@@ -56,7 +56,7 @@ void function TTDMIntroStartThreaded()
+ 
+ void function TTDMIntroShowIntermissionCam( entity player )
+ {
+-	if ( GetGameState() != eGameState.Prematch )
++	if ( GetGameState() != eGameState.Prematch || EastStarWarmup_IsWaiting( player ) )
+ 		return
+ 
+ 	thread PlayerWatchesTTDMIntroIntermissionCam( player )
+@@ -87,6 +87,9 @@ void function PlayerWatchesTTDMIntroIntermissionCam( entity player )
+ 
+ 	wait TTDMIntroLength
+ 
++	if ( EastStarWarmup_IsWaiting( player ) )
++		return
++
+ 	RespawnAsTitan( player, false )
+ 	TryGameModeAnnouncement( player )
+ }
+diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
+index a1b758d..7e57495 100644
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
+@@ -320,6 +320,6 @@ void function WaitForPlayers()
+ 
+ void function WaitingForPlayers_ClientConnected( entity player )
+ {
+-	if ( GetGameState() == eGameState.WaitingForPlayers )
++	if ( GetGameState() == eGameState.WaitingForPlayers && !EastStarWarmup_IsWaiting( player ) )
+ 		ScreenFadeToBlackForever( player, 0.0 )
+ }

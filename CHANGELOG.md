@@ -30,6 +30,9 @@ All notable changes to EastStar will be documented in this file.
   - 首页通过底栏进入 Mod 列表，Mod 配置入口移至列表底栏。主菜单显示时注册手柄的 `BUTTON_START`（三条横线菜单键），离开主菜单时解除绑定。
 
 ### Added
+- 专用服 `/config` 新增默认开启的「重生保护」。泰坦争斗复用落地换机窗口免疫伤害，离开落地区域或造成伤害会提前结束保护。
+- 专用服 `/config` 新增默认开启的「泰坦种类平衡」。泰坦争斗每队分别限制两名浪人和两名北极星，落地后的短暂换机窗口可用下蹲确认。
+- 专用服 `/config` 新增默认开启的「暖服缓冲」。双队 PvP 正式开局前，多出一人的队伍让刚加入的玩家先观战，人数可配平或开局时自动入场。
 - LTS Release 同时提供专服升级 ZIP。已有 Slim 关服后可直接覆盖更新，保留开服码、启动参数、`/config` 和自定义 autoexec 配置。
 - 专用服 `/config` 新增默认开启的「手感增强」。内置 Mod 在多人地图初始化前加载移动与对局预设，开关按端口保存，重启后生效。
 - Windows LTS ZIP 内置 Northstar 的 `bin/x64_retail/wsock32.dll`，首次安装即可配置 EA App 启动参数。Slim 生成时跳过该客户端组件。

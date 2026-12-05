@@ -61,7 +61,8 @@ if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstrea
 for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
   'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch',
   'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch',
-  'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch']) {
+  'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch',
+  'northstar-match-setup.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {
@@ -78,6 +79,8 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar_team_balance.nut'), join(serverScripts, 'eaststar_team_balance.nut'));
   copyFileSync(join(root, 'native', 'eaststar_team_switch.nut'), join(serverScripts, 'eaststar_team_switch.nut'));
   copyFileSync(join(root, 'native', 'eaststar_afk.nut'), join(serverScripts, 'eaststar_afk.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_titan_limit.nut'), join(serverScripts, 'eaststar_titan_limit.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_warmup_bench.nut'), join(serverScripts, 'eaststar_warmup_bench.nut'));
   const serverManifest = join(target, 'mods', 'Northstar.CustomServers', 'mod.json');
   const serverMod = JSON.parse(readFileSync(serverManifest, 'utf8'));
   serverMod.ConVars.push(
@@ -85,7 +88,10 @@ if (verify) {
     { Name: 'ns_eaststar_balance_received_penalty', DefaultValue: '1.0' },
     { Name: 'ns_eaststar_balance_danger_min_damage', DefaultValue: '0' },
     { Name: 'ns_eaststar_team_switch', DefaultValue: '1' },
-    { Name: 'ns_eaststar_afk', DefaultValue: '1' }
+    { Name: 'ns_eaststar_afk', DefaultValue: '1' },
+    { Name: 'ns_eaststar_titan_limit', DefaultValue: '1' },
+    { Name: 'ns_eaststar_warmup_bench', DefaultValue: '1' },
+    { Name: 'ns_eaststar_spawn_protection', DefaultValue: '1' }
   );
   serverMod.Scripts.push({
     Path: 'eaststar_team_balance.nut',
@@ -99,6 +105,14 @@ if (verify) {
     Path: 'eaststar_afk.nut',
     RunOn: 'SERVER && MP && !LOBBY',
     ServerCallback: { After: 'EastStarAfk_Init' }
+  }, {
+    Path: 'eaststar_titan_limit.nut',
+    RunOn: 'SERVER && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarTitanLimit_Init' }
+  }, {
+    Path: 'eaststar_warmup_bench.nut',
+    RunOn: 'SERVER && MP && !LOBBY',
+    ServerCallback: { After: 'EastStarWarmup_Init' }
   });
   writeFileSync(serverManifest, JSON.stringify(serverMod, null, '\t') + '\n');
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');

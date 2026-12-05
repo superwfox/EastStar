@@ -9,3 +9,4 @@ native/northstar-lobby-connection.patch -text whitespace=-space-before-tab,-blan
 native/northstar-heartbeat.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-window-icon.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-handling.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-match-setup.patch -text whitespace=-space-before-tab,-blank-at-eol
