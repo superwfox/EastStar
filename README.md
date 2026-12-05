@@ -41,6 +41,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 
 在群里联系维护者申请上架并领取开服码。[QQ 交流群](https://qm.qq.com/q/bg0fiK1Yl2)
 
+已有 Slim 专用服时，先关服，再将 Release 中的 `EastStar.dedicated-upgrade.*.zip` 解压到 Slim 根目录并覆盖。升级包保留原有开服码、启动参数、`/config` 配置、`autoexec_ns_server.cfg` 和第三方 Mod。 [下载专服升级包](https://github.com/superwfox/EastStar/releases/latest)
+
 放行开服码指定的 UDP 端口，打开专用服目录里的 `EastStarDedicatedServerStart.bat`，首次启动时粘贴 `ID:端口:Key` 格式的开服码。凭据会保存在 BAT 同目录的 `token.json`，请妥善保管。同机游玩时，通过 `EastStar Client.exe` 启动客户端。
 
 终端日志可以用鼠标滚轮翻阅。拖选日志后按 `Ctrl+C` 复制，按 `Esc` 取消选区。没有选区时按 `Ctrl+C` 正常关服。命令按 `Tab` 补全，聊天以全角 `：` 开头。低 TPS 自动重启默认启用，可通过 `/config` 切换。最近 60 秒的平均 TPS 降至目标值的 90% 时，专用服会预约本局结算后重启。例如目标为 60 TPS 时，阈值为 54 TPS。
@@ -50,6 +52,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\EastStar\prepare-dedic
 双队 PvP 的「自由换边」默认开启。玩家可在对局内的聊天或控制台输入 `!switch` 或 `！switch`。泰坦争斗满房时，开局满 3 分钟、比分差至少 4 分才能发起全场换边。服务器按命均为两队分别排名，以同名次配对，按比分差和房间人数决定交换对数。只有总伤害至少 2000 的真人参赛者纳入排名。每人每局最多参与一次全场交换，两次全场交换至少间隔 3 分钟。其他双队模式满房时沿用当局 K/D 规则。命令提示和结果会出现在聊天里。
 
 「挂机检测」默认开启，有至少 4 名真人参赛时才计时。存活玩家连续 100 秒没有上下移动视角时，服务器会发出私人聊天提醒，此后每 5 秒提醒一次，共四次。第四次提醒后再等 5 秒，视角仍未变化才会移出服务器。参赛人数降到 3 人或更少时清空计时。
+
+「手感增强」默认开启。专用服加载多人地图时应用滑行、蹬墙、攀爬、空中加速、铁驭计量表倍率和铁驭碰撞预设。通过 `/config` 切换并重启专用服后生效，无需编辑启动参数。
 
 专用服默认向玩家分发实时 TPS，玩家按 `Tab` 可在计分板的 Ping 右侧查看。服主可在终端输入 `/config`，选中「向玩家分发 TPS」后按 `Enter` 切换。玩家可通过 `ns_eaststar_show_tps 0` 关闭自己的显示。
 

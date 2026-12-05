@@ -1,0 +1,26 @@
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -12,6 +12,8 @@
+ #include "squirrel/squirrel.h"
+ #include "plugins/pluginmanager.h"
+ 
++#include <cstdlib>
++
+ CHostState* g_pHostState;
+ 
+ std::string sLastMode;
+@@ -41,6 +43,13 @@ void ServerStartingOrChangingMap()
+ 		_Cmd_Exec_f(tempCommand, false, false);
+ 	}
+ 
++	// Run after the mode config and before the map reads its playlist overrides.
++	if (EastStarGameServer() && strncmp(g_pHostState->m_levelName, "mp_", 3) == 0)
++	{
++		const char* handling = std::getenv("EASTSTAR_TUI_HANDLING");
++		if (!handling || strcmp(handling, "0") != 0)
++			Cbuf_AddText(Cbuf_GetCurrentPlayer(), "exec server/eaststar_handling", cmd_source_t::kCommandSrcCode);
++	}
+ 	Cbuf_Execute(); // exec everything right now
+ 
+ 	// net_data_block_enabled is required for sp, force it if we're on an sp map

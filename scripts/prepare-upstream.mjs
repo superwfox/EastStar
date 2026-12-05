@@ -61,7 +61,7 @@ if (git(target, 'rev-parse', 'HEAD').trim() !== commit) throw new Error(`Upstrea
 for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.patch',
   'northstar-install-v1.31.16.patch', 'northstar-status-probe.patch', 'northstar-title.patch',
   'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch',
-  'northstar-heartbeat.patch', 'northstar-window-icon.patch']) {
+  'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch']) {
   git(target, 'apply', join(root, 'native', filename));
 }
 if (verify) {
@@ -71,6 +71,8 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar-anticheat.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar-anticheat.inl'));
   copyFileSync(join(root, 'native', 'eaststar-dedicated-tui.inl'), join(target, 'launcher', 'primedev', 'dedicated', 'eaststar-dedicated-tui.inl'));
   copyFileSync(join(root, 'native', 'eaststar-install.h'), join(target, 'launcher', 'primedev', 'config', 'eaststar-install.h'));
+  const serverConfigs = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'cfg', 'server');
+  copyFileSync(join(root, 'native', 'eaststar_handling.cfg'), join(serverConfigs, 'eaststar_handling.cfg'));
   const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
   copyFileSync(join(root, 'native', 'eaststar_dedicated_restart.nut'), join(serverScripts, 'eaststar_dedicated_restart.nut'));
   copyFileSync(join(root, 'native', 'eaststar_team_balance.nut'), join(serverScripts, 'eaststar_team_balance.nut'));

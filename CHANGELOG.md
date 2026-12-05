@@ -30,6 +30,8 @@ All notable changes to EastStar will be documented in this file.
   - 首页通过底栏进入 Mod 列表，Mod 配置入口移至列表底栏。主菜单显示时注册手柄的 `BUTTON_START`（三条横线菜单键），离开主菜单时解除绑定。
 
 ### Added
+- LTS Release 同时提供专服升级 ZIP。已有 Slim 关服后可直接覆盖更新，保留开服码、启动参数、`/config` 和自定义 autoexec 配置。
+- 专用服 `/config` 新增默认开启的「手感增强」。内置 Mod 在多人地图初始化前加载移动与对局预设，开关按端口保存，重启后生效。
 - Windows LTS ZIP 内置 Northstar 的 `bin/x64_retail/wsock32.dll`，首次安装即可配置 EA App 启动参数。Slim 生成时跳过该客户端组件。
 - 专用服 `/config` 新增默认开启的「挂机检测」，至少 4 名真人参赛时才计时。对局中存活玩家的视角 Pitch 连续 100 秒不变后，每 5 秒收到一次私人聊天提醒，四次提醒后仍无变化会被移出服务器。
 - 专用服 `/config` 新增默认开启的「自由换边」。泰坦争斗满房时，`!switch` 按比分差和命均发起全场同名次交换，交换对数随房间人数调整。其他双队模式满房时沿用当局 K/D 规则。

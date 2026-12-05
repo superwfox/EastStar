@@ -14,20 +14,22 @@ using System.Threading;
 public sealed class EastStarDedicatedTui
 {
     private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled",
-        "team_balance", "team_switch", "afk", "balance_received_penalty", "balance_danger_min_damage" };
+        "team_balance", "team_switch", "afk", "handling", "balance_received_penalty", "balance_danger_min_damage" };
     private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码",
-        "对局平衡", "自由换边", "挂机检测" };
+        "对局平衡", "自由换边", "挂机检测", "手感增强" };
     private static readonly int[] ConfigOrder = Enumerable.Range(0, ConfigLabels.Length)
         .OrderByDescending(index => ConfigLabels[index].Length).ToArray();
     private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat", "",
-        "ns_eaststar_team_balance", "ns_eaststar_team_switch", "ns_eaststar_afk", "ns_eaststar_balance_received_penalty", "ns_eaststar_balance_danger_min_damage" };
+        "ns_eaststar_team_balance", "ns_eaststar_team_switch", "ns_eaststar_afk", "",
+        "ns_eaststar_balance_received_penalty", "ns_eaststar_balance_danger_min_damage" };
     private const int PasswordOption = 5;
+    private const int HandlingOption = 9;
     private static readonly int FirstBalanceNumber = ConfigLabels.Length;
     private const int BalanceNumberLength = 16;
     private const int PasswordCharacterLimit = 32;
     private const string PasswordCommand = "/password";
     private const string PasswordSetting = "password_dpapi";
-    private readonly bool[] config = { true, true, true, false, true, false, true, true, true };
+    private readonly bool[] config = { true, true, true, false, true, false, true, true, true, true };
     private readonly string[] balanceNumbers = { "1.0", "0" };
     private bool restartOnLowTps { get { return config[0]; } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
@@ -177,6 +179,7 @@ public sealed class EastStarDedicatedTui
                 if (ConfigCommands[index].Length > 0)
                     start.Arguments += " +" + ConfigCommands[index] + " " + ConfigValue(index);
             start.EnvironmentVariables["EASTSTAR_TUI_PASSWORD"] = passwordManaged ? PasswordMode(config[PasswordOption], passwordHex) : "legacy";
+            start.EnvironmentVariables["EASTSTAR_TUI_HANDLING"] = ConfigValue(HandlingOption);
             active = stopping = restart = restartPending = restored = false;
             targetTps = 0;
             commands = new string[0];
@@ -340,7 +343,9 @@ public sealed class EastStarDedicatedTui
         if (!SaveConfig(option, enabled, passwordManaged, protectedPassword))
             return;
         config[option] = enabled;
-        if (option != 0)
+        if (option == HandlingOption)
+            AddLine("手感增强设置已保存，专用服重启后生效。");
+        else if (ConfigCommands[option].Length > 0)
             Send(stdin, ConfigCommands[option] + " " + (enabled ? "1" : "0"));
         if (!restartOnLowTps && restartPending && Send(stdin, Protocol + "restart_cancel"))
         {
@@ -715,6 +720,8 @@ public sealed class EastStarDedicatedTui
                 string label = Fit((position == configSelection ? "› " : "  ") + ConfigLabels[option],
                     Math.Max(0, stateColumn - 2));
                 string help = option == PasswordOption ? "  （使用 /password 设置密码）" : "";
+                if (option == HandlingOption)
+                    help = "  （重启生效）";
                 DrawRow(top + logHeight + 1 + row, label + new string(' ', stateColumn - Width(label)) + state + help, cells);
             }
         }
