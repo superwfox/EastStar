@@ -907,6 +907,140 @@ void ServiceEastStarOutbox(const std::string& base, const std::string& currentBo
 
 }
 
+void InitialiseEastStarVersion();
+
+namespace
+{
+struct EastStarVersionInfo
+{
+	bool valid = false;
+	std::string version;
+	std::string releasedAt;
+	std::string shortCommit;
+	std::string commit;
+};
+
+FnCommandCallback_t o_EngineVersionCommand = nullptr;
+
+std::filesystem::path EastStarVersionMetadataPath()
+{
+	HMODULE module = nullptr;
+	wchar_t modulePath[32768];
+	if (GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(&InitialiseEastStarVersion), &module) &&
+		module)
+	{
+		const DWORD length = GetModuleFileNameW(module, modulePath, static_cast<DWORD>(std::size(modulePath)));
+		if (length && length < std::size(modulePath))
+		{
+			std::error_code error;
+			const auto besideDll = std::filesystem::path(modulePath).parent_path() / L"eaststar-version.json";
+			if (std::filesystem::is_regular_file(besideDll, error) && !error)
+				return besideDll;
+		}
+	}
+	std::error_code error;
+	const auto prefixPath = std::filesystem::path(GetNorthstarPrefix()) / L"eaststar-version.json";
+	if (std::filesystem::is_regular_file(prefixPath, error) && !error)
+		return prefixPath;
+	return {};
+}
+
+bool ReadEastStarVersionField(const rapidjson_document& doc, const char* key, size_t maxBytes, std::string& out)
+{
+	if (!doc.HasMember(key) || !doc[key].IsString())
+		return false;
+	const std::string_view value(doc[key].GetString(), doc[key].GetStringLength());
+	if (value.empty() || value.size() > maxBytes)
+		return false;
+	if (std::any_of(value.begin(), value.end(), [](unsigned char byte) { return byte < 32 || byte == 127; }))
+		return false;
+	out.assign(value);
+	return true;
+}
+
+EastStarVersionInfo LoadEastStarVersionInfo()
+{
+	EastStarVersionInfo info;
+	const auto path = EastStarVersionMetadataPath();
+	if (path.empty())
+		return info;
+	std::error_code error;
+	const auto size = std::filesystem::file_size(path, error);
+	if (error || size == 0 || size > 16384)
+		return info;
+	std::ifstream file(path, std::ios::binary);
+	if (!file)
+		return info;
+	std::string raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+		static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF)
+		raw.erase(0, 3);
+	rapidjson_document doc;
+	doc.Parse(raw.data(), raw.size());
+	if (doc.HasParseError() || !doc.IsObject())
+		return info;
+	if (!ReadEastStarVersionField(doc, "version", 64, info.version) ||
+		!ReadEastStarVersionField(doc, "releasedAt", 64, info.releasedAt) ||
+		!ReadEastStarVersionField(doc, "shortCommit", 32, info.shortCommit) ||
+		!ReadEastStarVersionField(doc, "commit", 64, info.commit))
+		return {};
+	info.valid = true;
+	return info;
+}
+
+void EastStarVersionCommand(const CCommand& args)
+{
+	if (!EastStarEnabled() || (g_pVanillaCompatibility && g_pVanillaCompatibility->GetVanillaCompatibility()))
+	{
+		if (o_EngineVersionCommand)
+			o_EngineVersionCommand(args);
+		return;
+	}
+	const EastStarVersionInfo info = LoadEastStarVersionInfo();
+	if (info.valid)
+	{
+		spdlog::info("\xE6\x82\xA8\xE7\x9B\xAE\xE5\x89\x8D\xE4\xBD\xBF\xE7\x94\xA8\xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC\xE6\x98\xAF" " LTS {}", info.version);
+		spdlog::info("\xE8\xAF\xA5\xE7\x89\x88\xE6\x9C\xAC\xE5\x8F\x91\xE5\xB8\x83\xE4\xBA\x8E" " {} (Commit : {})", info.releasedAt, info.shortCommit);
+		spdlog::info("\xE5\xAE\x8C\xE6\x95\xB4" "CommitHash : {}", info.commit);
+		return;
+	}
+	spdlog::info("\xE6\x82\xA8\xE7\x9B\xAE\xE5\x89\x8D\xE4\xBD\xBF\xE7\x94\xA8\xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC\xE6\x98\xAF" " LTS dev");
+	spdlog::info("\xE8\xAF\xA5\xE7\x89\x88\xE6\x9C\xAC\xE4\xB8\xBA\xE6\x9C\xAC\xE5\x9C\xB0\xE7\xBC\x96\xE8\xAF\x91\xE7\x89\x88\xE6\x9C\xAC\xEF\xBC\x88\xE6\x9C\xAA\xE5\x8C\x85\xE5\x90\xAB\xE7\x89\x88\xE6\x9C\xAC\xE5\x85\x83\xE6\x95\xB0\xE6\x8D\xAE\xE6\x96\x87\xE4\xBB\xB6\xEF\xBC\x89");
+	spdlog::info("\xE5\xAE\x8C\xE6\x95\xB4" "CommitHash : unknown");
+}
+
+void EnsureEastStarVersionCommand(bool registerIfMissing)
+{
+	if (!g_pCVar || CommandLine()->CheckParm("-vanilla"))
+		return;
+	if (ConCommand* existing = g_pCVar->FindCommand("version"))
+	{
+		if (existing->m_pCommandCallback != EastStarVersionCommand)
+		{
+			o_EngineVersionCommand = existing->m_pCommandCallback;
+			existing->m_pCommandCallback = EastStarVersionCommand;
+		}
+		existing->m_nFlags &= ~(FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY);
+		return;
+	}
+	if (registerIfMissing)
+		RegisterConCommand("version", EastStarVersionCommand, "Print EastStar LTS version information.", FCVAR_NONE);
+}
+
+ON_DLL_LOAD_RELIESON("engine.dll", EastStarVersion, (ConCommand, ConVar, R2Engine), (CModule module))
+{
+	NOTE_UNUSED(module);
+	EnsureEastStarVersionCommand(false);
+}
+}
+
+void InitialiseEastStarVersion()
+{
+	EnsureEastStarVersionCommand(true);
+}
+
 std::string EastStarSigningKey()
 {
 	std::lock_guard<std::mutex> lock(eastStarRunMutex);

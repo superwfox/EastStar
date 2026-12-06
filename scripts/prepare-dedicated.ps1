@@ -79,7 +79,7 @@ try {
     $excludedFiles = @('*client_sp_*.vpk', 'token.json', 'token.json.tmp-*', 'eaststar-dedicated-*.cfg', '*.zip',
         'Titanfall2.exe', 'EastStarClient.exe', 'EastStarClient.pdb', 'EastStar Client.exe', 'EastStar Client.lnk',
         'prepare-dedicated.ps1', 'sweep.bat', 'sweep.ps1')
-    $excludedFiles += $launcherFiles + @('Northstar.dll', 'Northstar.pdb', 'NorthstarLauncher.pdb')
+    $excludedFiles += $launcherFiles + @('Northstar.dll', 'Northstar.pdb', 'NorthstarLauncher.pdb', 'eaststar-version.json')
     $excludedFiles += (Join-Path $game 'bin\x64_retail\wsock32.dll')
     $excludedFiles += @(Get-ChildItem -LiteralPath (Join-Path $game 'r2\cfg') -Filter '*.ekv' -File |
         ForEach-Object { $_.FullName })
@@ -108,9 +108,9 @@ try {
     $profile = Join-Path $install 'R2Northstar'
     $profileOutput = Join-Path $staging 'R2Northstar'
     New-Item -Path $profileOutput -ItemType Directory -Force | Out-Null
-    foreach ($name in @('Northstar.dll', 'LEGAL.txt')) {
+    foreach ($name in @('Northstar.dll', 'LEGAL.txt', 'eaststar-version.json')) {
         $file = Join-Path $profile $name
-        if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $profileOutput }
+        if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $profileOutput -Force }
     }
     foreach ($mod in $stockMods) {
         Copy-GameDirectory (Join-Path $profile "mods\$mod") (Join-Path $profileOutput "mods\$mod")

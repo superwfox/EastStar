@@ -14,6 +14,7 @@ $required = @(
     'EastStarDedicatedServerStart.cs',
     'R2Northstar/Northstar.dll',
     'R2Northstar/LEGAL.txt',
+    'R2Northstar/eaststar-version.json',
     'bin/x64_dedi/d3d11.dll',
     'R2Northstar/mods/Northstar.Client/mod.json',
     'R2Northstar/mods/Northstar.Custom/mod.json',

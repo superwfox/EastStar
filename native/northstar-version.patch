@@ -1,0 +1,20 @@
+diff --git a/launcher/primedev/engine/host.cpp b/launcher/primedev/engine/host.cpp
+index 9ce0790..419c232 100644
+--- a/launcher/primedev/engine/host.cpp
++++ b/launcher/primedev/engine/host.cpp
+@@ -4,6 +4,7 @@
+ #include "util/printmaps.h"
+ #include "shared/misccommands.h"
+ #include "r2engine.h"
++void InitialiseEastStarVersion();
+ #include "core/tier0.h"
+ 
+ static void(__fastcall* o_pHost_Init)(bool bDedicated) = nullptr;
+@@ -15,6 +16,7 @@ static void __fastcall h_Host_Init(bool bDedicated)
+ 	// need to initialise these after host_init since they do stuff to preexisting concommands/convars without being client/server specific
+ 	InitialiseCommandPrint();
+ 	InitialiseMapsPrint();
++	InitialiseEastStarVersion();
+ 	// client/server autoexecs on necessary platforms
+ 	// dedi needs autoexec_ns_server on boot, while non-dedi will run it on on listen server start
+ 	if (bDedicated)

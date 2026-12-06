@@ -62,10 +62,50 @@ jobs:
       - run: nix build --print-build-logs .#release-zip
         working-directory: .upstream/v1.31.16
 
+      - name: Prepare release metadata
+        run: |
+          TAG="v1.31.16-lts.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          RELEASED_AT="$(TZ=Asia/Shanghai date '+%Y-%m-%d | %H:%M')"
+          SHORT_COMMIT="$(git rev-parse --short=7 "$GITHUB_SHA")"
+          {
+            echo "EASTSTAR_RELEASE_TAG=$TAG"
+            echo "EASTSTAR_RELEASED_AT=$RELEASED_AT"
+            echo "EASTSTAR_SHORT_COMMIT=$SHORT_COMMIT"
+          } >> "$GITHUB_ENV"
+
       - name: Prepare distribution assets and checksums
         run: |
           mkdir package-output
           cp .upstream/v1.31.16/result/Northstar.release.v1.31.16.zip package-output/EastStar.release.v1.31.16.zip
+          chmod 644 package-output/EastStar.release.v1.31.16.zip
+          node -e '
+            const fs = require("node:fs");
+            const meta = {
+              version: process.env.EASTSTAR_RELEASE_TAG,
+              releasedAt: process.env.EASTSTAR_RELEASED_AT,
+              shortCommit: process.env.EASTSTAR_SHORT_COMMIT,
+              commit: process.env.GITHUB_SHA
+            };
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/eaststar-version.json", JSON.stringify(meta, null, 2) + "\n", "utf8");
+          '
+          pwsh -NoProfile -Command '
+            $ErrorActionPreference = "Stop"
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            Add-Type -AssemblyName System.IO.Compression
+            $zipPath = (Resolve-Path -LiteralPath "package-output/EastStar.release.v1.31.16.zip").ProviderPath
+            $metaPath = Join-Path $env:RUNNER_TEMP "eaststar-version.json"
+            $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Update)
+            try {
+              $entryName = "EastStar/R2Northstar/eaststar-version.json"
+              $existing = $archive.GetEntry($entryName)
+              if ($existing) { $existing.Delete() }
+              $entry = $archive.CreateEntry($entryName, [IO.Compression.CompressionLevel]::Optimal)
+              $bytes = [IO.File]::ReadAllBytes($metaPath)
+              $stream = $entry.Open()
+              try { $stream.Write($bytes, 0, $bytes.Length) }
+              finally { $stream.Dispose() }
+            } finally { $archive.Dispose() }
+          '
           pwsh -NoProfile -File scripts/package-dedicated-upgrade.ps1 \
             -ReleaseZip package-output/EastStar.release.v1.31.16.zip \
             -UpgradeZip package-output/EastStar.dedicated-upgrade.v1.31.16.zip
@@ -97,7 +137,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.31.16-lts.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          TAG="$EASTSTAR_RELEASE_TAG"
 
           git log -1 --format=%B "$GITHUB_SHA" > release-notes.md
 

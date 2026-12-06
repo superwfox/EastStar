@@ -12,3 +12,4 @@ native/northstar-handling.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-match-setup.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-menu-auth-retry.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-websocket.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-version.patch -text whitespace=-space-before-tab,-blank-at-eol
