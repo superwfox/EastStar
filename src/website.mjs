@@ -2,7 +2,7 @@ import { isRegistryHost, isServerId } from './registry.mjs';
 import { ApiError, encoder, fail, hex, json, now, query, randomHex, readBody, sign } from './runtime.mjs';
 import { completeWebLogin, endWebSession, requireWebSession, startWebLogin, webAccount, webSession } from './web-auth.mjs';
 import { scheduleRegistryIssue } from './registry-notifications.mjs';
-import { completedPeriodicProbe, publicServerProbe, serverRunOnline } from './server-probes.mjs';
+import { completedPeriodicProbe, heartbeatOnline, isServerRunOnline, liveServerState, publicServerProbe, readServerHubSnapshot, serverHubStub, serverProbeVerdict } from './server-probes.mjs';
 import {
   deletePlayerReport, findModerationPlayers, listPlayerReports, readReportSnapshot, refreshReportSnapshot, setPlayerBan
 } from './match-services.mjs';
@@ -103,14 +103,14 @@ function revisionOf(body) {
   return body.revision;
 }
 
-async function listCertified(db, catalog, showAddress) {
+async function listCertified(db, catalog, showAddress, env) {
   const timestamp = now();
-  const [applications, runs] = await db.batch([
+  const [[applications, runs], snapshot] = await Promise.all([db.batch([
     db.prepare("SELECT id, host, port, name, description, qq, type, updated_at FROM server_applications WHERE status = 'approved'"),
-    query(db, `SELECT run.server_id, run.name, run.description, run.map, run.started_at, run.stopped_at, run.last_heartbeat_at,
+    query(db, `SELECT run.server_id, run.boot_id, run.name, run.description, run.map, run.playlist, run.max_players, run.started_at, run.stopped_at, run.last_heartbeat_at,
       probe.scheduled_at AS probe_slot, COALESCE(probe.dispatched_at, probe.confirmed_at) AS probe_at,
       probe.confirmed_at AS probe_confirmed,
-      (${serverRunOnline}) AS online,
+      (${serverProbeVerdict}) AS probe_verdict, (${heartbeatOnline}) AS heartbeat_online,
       (SELECT received.confirmed_at FROM server_status_probes AS received
         WHERE received.server_id = run.server_id AND received.boot_id = run.boot_id AND received.confirmed_at IS NOT NULL
         ORDER BY received.scheduled_at DESC LIMIT 1) AS last_reachable_at
@@ -120,21 +120,29 @@ async function listCertified(db, catalog, showAddress) {
         AND ${completedPeriodicProbe('candidate')}
         ORDER BY candidate.scheduled_at DESC LIMIT 1
       ) AND run.stopped_at IS NULL`, timestamp, timestamp, timestamp, timestamp)
-  ]);
+  ]), readServerHubSnapshot(env)]);
   const runtime = new Map(runs.results.map((run) => [run.server_id, run]));
   const published = [...catalog.values(), ...applications.results.filter((row) => !catalog.has(row.id))];
   return published.map((row) => {
     const run = runtime.get(row.id);
     const probe = publicServerProbe(run, timestamp);
     const registered = Boolean(run && run.stopped_at == null);
+    const live = liveServerState(run, snapshot);
+    const online = isServerRunOnline(run, live);
+    const liveConnected = Boolean(live);
     return {
       id: row.id, ...(showAddress ? { host: row.host, port: row.port } : {}), status: 'approved', type: row.type ?? 'legacy',
       name: displayServerName(row.name || run?.name), description: row.type ? row.description : run?.description ?? '',
-      qq: row.qq ?? '', matchData: serverUploadsMatchData(row), map: registered ? run.map : undefined,
+      qq: row.qq ?? '', matchData: serverUploadsMatchData(row),
+      map: registered ? (live ? live.map : run.map) : undefined,
+      playlist: registered ? (live ? live.playlist : run.playlist) : undefined,
+      playerCount: online && live ? live.playerCount : null,
+      maxPlayers: registered ? (live ? live.maxPlayers : run.max_players) : null,
+      liveConnected,
       runtime: registered ? 'registered' : run ? 'stopped' : 'unregistered', lastRegisteredAt: run?.started_at,
-      online: Boolean(run?.online),
+      online,
       updatedAt: Math.max(row.updated_at ?? 0, run?.started_at ?? 0, run?.stopped_at ?? 0,
-        run?.last_heartbeat_at ?? 0, probe.lastProbedAt ?? 0) || null,
+        run?.last_heartbeat_at ?? 0, probe.lastProbedAt ?? 0, live?.updatedAt ?? 0) || null,
       ...probe
     };
   }).sort((left, right) => left.name.localeCompare(right.name));
@@ -220,7 +228,22 @@ export function createWebsite(catalog) {
       if (path === 'servers' && method === 'GET') {
         const session = await webSession(request, env);
         const canViewAddresses = session?.canReview === true;
-        return json({ servers: await listCertified(db, catalog, canViewAddresses), canViewAddresses });
+        const cache = !canViewAddresses && typeof caches !== 'undefined' ? caches.default : null;
+        const cacheKey = cache ? new Request(new URL('/api/site/servers', url.origin)) : null;
+        if (cacheKey) {
+          const cached = await cache.match(cacheKey);
+          if (cached) return cached;
+        }
+        const response = Response.json(
+          { servers: await listCertified(db, catalog, canViewAddresses, env), canViewAddresses },
+          { headers: { 'Cache-Control': canViewAddresses ? 'no-store' : 'public, max-age=15' } }
+        );
+        if (cacheKey) {
+          const put = cache.put(cacheKey, response.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(put);
+          else await put;
+        }
+        return response;
       }
       if (path === 'reports' && method === 'GET') return await readReportSnapshot(request, db, url.searchParams);
       if (path === 'logout' && method === 'POST') return await endWebSession(request, env);
@@ -252,7 +275,18 @@ export function createWebsite(catalog) {
       }
       if (path === 'review/player-ban' && method === 'POST') {
         const { uid, banned } = await siteRequestBody(request);
-        return await setPlayerBan(db, uid, banned);
+        const response = await setPlayerBan(db, uid, banned);
+        if (banned) {
+          const hub = serverHubStub(env);
+          if (hub) {
+            const kick = Promise.resolve(hub.broadcastKick(uid)).catch(error => {
+              console.error('Failed to broadcast player kick:', error);
+            });
+            if (ctx?.waitUntil) ctx.waitUntil(kick);
+            else await kick;
+          }
+        }
+        return response;
       }
       const reportId = path.match(/^review\/reports\/([1-9][0-9]*)$/)?.[1];
       if (reportId && method === 'DELETE') return await deletePlayerReport(db, Number(reportId));

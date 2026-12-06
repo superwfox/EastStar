@@ -6,7 +6,7 @@ import {
 } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
-import { confirmServerProbe, handleProbeRunner, recordServerHeartbeat, serverRunOnline } from './server-probes.mjs';
+import { confirmServerProbe, handleProbeRunner, heartbeatOnline, isServerRunOnline, liveServerState, readServerHubSnapshot, recordServerHeartbeat, serverHubStub, serverProbeVerdict } from './server-probes.mjs';
 
 const persistenceLimit = 0xddcd;
 const ticketPattern = /^[a-f0-9]{31}$/;
@@ -169,8 +169,13 @@ export function createMaster(registry, starterData) {
     const id = params.get('server');
     const entry = await registeredServer(db, catalog, id);
     const timestamp = now();
-    const server = entry && await query(db, `SELECT run.* FROM server_runs AS run
-      WHERE run.server_id = ? AND ${serverRunOnline}`, id, timestamp, timestamp, timestamp).first();
+    const row = entry && await query(db, `SELECT run.*, (${serverProbeVerdict}) AS probe_verdict, (${heartbeatOnline}) AS heartbeat_online FROM server_runs AS run
+      WHERE run.server_id = ? AND run.stopped_at IS NULL`, timestamp, timestamp, timestamp, id).first();
+    let live = null;
+    if (row && (row.probe_verdict === null || row.probe_verdict === undefined) && !row.heartbeat_online) {
+      live = liveServerState(row, await readServerHubSnapshot(env));
+    }
+    const server = isServerRunOnline(row, live) ? row : null;
     const secret = await registeredServerKey(env, entry);
     if (!server || !secret) fail(404, 'GAMESERVER_NOT_FOUND', 'The game server is unavailable');
     if (server.password_hash && !safeEqual(server.password_hash, await hash(`${secret}:${field(params.get('password') ?? '', 128)}`))) {
@@ -274,22 +279,38 @@ export function createMaster(registry, starterData) {
     const db = env.DB;
     try {
       if (path === '/client/servers' && request.method === 'GET') {
+        const cache = typeof caches !== 'undefined' ? caches.default : null;
+        const cacheKey = cache ? new Request(new URL('/client/servers', url.origin)) : null;
+        if (cacheKey) {
+          const cached = await cache.match(cacheKey);
+          if (cached) return cached;
+        }
         const timestamp = now();
-        const { results } = await query(db, `SELECT run.*, application.status AS application_status,
-          application.name AS approved_name, application.description AS approved_description, application.qq AS approved_qq
-          FROM server_runs AS run LEFT JOIN server_applications AS application ON application.id = run.server_id
-          WHERE ${serverRunOnline} ORDER BY COALESCE(application.name, run.name)`, timestamp, timestamp, timestamp).all();
-        const list = results.filter(server => catalog.has(server.server_id) || server.application_status === 'approved').map(server => {
+        const [dbResult, snapshot] = await Promise.all([query(db, `SELECT run.*, application.status AS application_status, application.name AS approved_name, application.description AS approved_description, application.qq AS approved_qq, (${serverProbeVerdict}) AS probe_verdict, (${heartbeatOnline}) AS heartbeat_online FROM server_runs AS run LEFT JOIN server_applications AS application ON application.id = run.server_id WHERE run.stopped_at IS NULL ORDER BY COALESCE(application.name, run.name)`, timestamp, timestamp, timestamp).all(), readServerHubSnapshot(env)]);
+        const list = dbResult.results.filter(server => (catalog.has(server.server_id) || server.application_status === 'approved') && isServerRunOnline(server, liveServerState(server, snapshot))).map(server => {
+
           const managed = !catalog.has(server.server_id);
+          const live = liveServerState(server, snapshot);
+
+
+
+
+
           return {
             id: server.server_id, name: displayServerName(managed ? server.approved_name : server.name),
             description: displayServerDescription(managed ? server.approved_description : server.description,
-              managed ? server.approved_qq : ''), map: server.map, playlist: server.playlist,
-            region: '', playerCount: 0, maxPlayers: server.max_players, hasPassword: Boolean(server.password_hash),
+              managed ? server.approved_qq : ''), map: live ? live.map : server.map, playlist: live ? live.playlist : server.playlist,
+            region: '', playerCount: live ? live.playerCount : 0, maxPlayers: live ? live.maxPlayers : server.max_players, hasPassword: Boolean(server.password_hash),
             modInfo: JSON.parse(server.mods), lastRegisteredAt: server.started_at
           };
         });
-        return Response.json(list, { headers: { 'Cache-Control': 'public, max-age=15' } });
+        const response = Response.json(list, { headers: { 'Cache-Control': 'public, max-age=15' } });
+        if (cacheKey) {
+          const put = cache.put(cacheKey, response.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(put);
+          else await put;
+        }
+        return response;
       }
       if (path === '/client/mainmenupromos' && request.method === 'GET') return json({});
       if (path === '/client/announcements' && request.method === 'GET') return json({});
@@ -364,8 +385,23 @@ export function createMaster(registry, starterData) {
           await query(db, 'UPDATE server_runs SET stopped_at = ? WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', now(), server.id, server.boot).run();
           return json({ success: true });
         }
-        const running = await query(db, 'SELECT 1 FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', server.id, server.boot).first();
+        const running = await query(db, 'SELECT map, playlist, max_players FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', server.id, server.boot).first();
         if (!running) fail(403, 'UNAUTHORIZED_GAMESERVER', 'Game server run has ended');
+        if (path === '/server/ws') {
+          if (request.method !== 'GET') return json({ success: false, error: { enum: 'BAD_REQUEST', msg: 'Unknown route or method' } }, 404);
+          if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+            return json({ success: false, error: { enum: 'BAD_REQUEST', msg: 'Expected WebSocket upgrade' } }, 426);
+          }
+          const hub = serverHubStub(env);
+          if (!hub) fail(503, 'INTERNAL_SERVER_ERROR', 'Server hub is unavailable');
+          const headers = new Headers(request.headers);
+          headers.set('X-EastStar-Hub-Server', server.id);
+          headers.set('X-EastStar-Hub-Boot', server.boot);
+          headers.set('X-EastStar-Hub-MaxPlayers', String(running.max_players));
+          headers.set('X-EastStar-Hub-Map', encodeURIComponent(running.map ?? ''));
+          headers.set('X-EastStar-Hub-Playlist', encodeURIComponent(running.playlist ?? ''));
+          return await hub.fetch(new Request(request.url, { method: 'GET', headers }));
+        }
 
         if (path === '/server/status-probe/confirm' && request.method === 'POST') {
           return await confirmServerProbe(db, server, params.get('challenge'));

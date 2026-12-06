@@ -4,11 +4,14 @@
 #include <algorithm>
 #include <atomic>
 #include <bcrypt.h>
+#include <cerrno>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 
@@ -383,6 +386,497 @@ void ServiceEastStarHeartbeat(const std::string& base, const std::string& boot)
 	catch (const std::system_error& error)
 	{
 		spdlog::warn("Could not start EastStar heartbeat: {}", error.what());
+	}
+}
+
+struct EastStarLiveState
+{
+	bool valid = false;
+	int playerCount = 0;
+	int maxPlayers = 1;
+	std::string map;
+	std::string playlist;
+
+	bool operator==(const EastStarLiveState& other) const = default;
+};
+
+std::mutex eastStarWsMutex;
+std::string eastStarWsBase;
+std::string eastStarWsBoot;
+EastStarLiveState eastStarWsDesiredState;
+std::atomic<bool> eastStarWsRunning = false;
+std::atomic<bool> eastStarWsStop = false;
+std::atomic<bool> eastStarWsConnected = false;
+std::thread eastStarWsThread;
+
+std::mutex eastStarKickMutex;
+std::deque<std::string> eastStarPendingKicks;
+
+std::string EastStarSanitizeField(std::string_view input, size_t maxBytes)
+{
+	std::string out;
+	out.reserve(std::min(input.size(), maxBytes));
+	size_t i = 0;
+	while (i < input.size())
+	{
+		const unsigned char lead = static_cast<unsigned char>(input[i]);
+		if (lead < 32 || lead == 127)
+		{
+			++i;
+			continue;
+		}
+		size_t seqLen = 1;
+		if ((lead & 0x80) == 0)
+			seqLen = 1;
+		else if ((lead & 0xE0) == 0xC0)
+			seqLen = 2;
+		else if ((lead & 0xF0) == 0xE0)
+			seqLen = 3;
+		else if ((lead & 0xF8) == 0xF0)
+			seqLen = 4;
+		else
+		{
+			++i;
+			continue;
+		}
+		if (i + seqLen > input.size() || out.size() + seqLen > maxBytes)
+			break;
+		out.append(input.substr(i, seqLen));
+		i += seqLen;
+	}
+	return out;
+}
+
+EastStarLiveState EastStarCapturePresenceState(const ServerPresence* presence)
+{
+	EastStarLiveState state;
+	if (!presence || presence->m_iMaxPlayers <= 0)
+		return state;
+	state.valid = true;
+	state.playerCount = std::clamp(presence->m_iPlayerCount, 0, 255);
+	state.maxPlayers = std::clamp(presence->m_iMaxPlayers, 1, 255);
+	state.map = EastStarSanitizeField(presence->m_MapName, 31);
+	state.playlist = EastStarSanitizeField(presence->m_PlaylistName, 31);
+	return state;
+}
+
+std::string EastStarBuildStateJson(const EastStarLiveState& state)
+{
+	rapidjson::StringBuffer body;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(body);
+	writer.StartObject();
+	writer.Key("type");
+	writer.String("state");
+	writer.Key("playerCount");
+	writer.Int(state.playerCount);
+	writer.Key("maxPlayers");
+	writer.Int(state.maxPlayers);
+	writer.Key("map");
+	writer.String(state.map.data(), static_cast<rapidjson::SizeType>(state.map.size()));
+	writer.Key("playlist");
+	writer.String(state.playlist.data(), static_cast<rapidjson::SizeType>(state.playlist.size()));
+	writer.EndObject();
+	return std::string(body.GetString(), body.GetSize());
+}
+
+bool EastStarValidKickUid(std::string_view uid)
+{
+	if (uid.empty() || uid.size() > 20 || uid[0] < '1' || uid[0] > '9' ||
+		uid.find_first_not_of("0123456789") != std::string_view::npos)
+		return false;
+	const std::string copy(uid);
+	errno = 0;
+	char* end = nullptr;
+	std::strtoull(copy.c_str(), &end, 10);
+	return errno == 0 && end == copy.c_str() + copy.size();
+}
+
+unsigned int EastStarRandomJitterMs(unsigned int maxMs)
+{
+	if (maxMs == 0)
+		return 0;
+	uint32_t value = 0;
+	if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&value), sizeof(value), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+		return 0;
+	return value % (maxMs + 1);
+}
+
+struct EastStarWsProgressCtx
+{
+	std::chrono::steady_clock::time_point deadline;
+};
+
+int EastStarWsProgress(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+	if (eastStarWsStop.load())
+		return 1;
+	const auto* ctx = static_cast<const EastStarWsProgressCtx*>(clientp);
+	if (ctx && std::chrono::steady_clock::now() >= ctx->deadline)
+		return 1;
+	return 0;
+}
+
+bool EastStarSendWsFrame(CURL* curl, curl_socket_t sock, std::string_view payload, unsigned int flags)
+{
+	const char* ptr = payload.data();
+	size_t remaining = payload.size();
+	const auto deadline = std::chrono::steady_clock::now() + 5s;
+	while (true)
+	{
+		size_t sent = 0;
+		const CURLcode res = curl_ws_send(curl, ptr, remaining, &sent, 0, flags);
+		if (res == CURLE_OK)
+		{
+			ptr += sent;
+			remaining -= sent;
+			if (remaining == 0)
+				return true;
+			continue;
+		}
+		if (res == CURLE_AGAIN)
+		{
+			if (eastStarWsStop.load() || std::chrono::steady_clock::now() >= deadline)
+				return false;
+			if (sock != CURL_SOCKET_BAD)
+			{
+				fd_set wfds;
+				FD_ZERO(&wfds);
+				FD_SET(sock, &wfds);
+				timeval tv{ 0, 200000 };
+				select(0, nullptr, &wfds, nullptr, &tv);
+			}
+			else
+				std::this_thread::sleep_for(50ms);
+			continue;
+		}
+		return false;
+	}
+}
+
+void EastStarWebsocketLoop()
+{
+	std::string base;
+	std::string boot;
+	{
+		std::lock_guard<std::mutex> lock(eastStarWsMutex);
+		base = eastStarWsBase;
+		boot = eastStarWsBoot;
+	}
+	if (!base.starts_with("https://") || !IsHex(boot, 32))
+	{
+		eastStarWsConnected = false;
+		eastStarWsRunning = false;
+		return;
+	}
+	const std::string wsUrl = "wss://" + base.substr(8) + "/server/ws";
+	constexpr int backoffSec[] = { 2, 4, 8, 15, 30 };
+	int attempt = 0;
+	auto lastHealthy = std::chrono::steady_clock::now();
+	std::chrono::steady_clock::time_point lastFallbackBeat{};
+
+	while (!eastStarWsStop.load())
+	{
+		CURL* curl = curl_easy_init();
+		if (curl)
+		{
+			EastStarHeaders headers;
+			if (headers.Server(curl, boot))
+			{
+				SetCommonHttpClientOptions(curl);
+				curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "wss");
+				curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+				curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+				curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+				curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
+				curl_easy_setopt(curl, CURLOPT_URL, wsUrl.c_str());
+
+				EastStarWsProgressCtx progress{ std::chrono::steady_clock::now() + 10s };
+				curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+				curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, EastStarWsProgress);
+				curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
+
+				const CURLcode perfRes = curl_easy_perform(curl);
+				if (perfRes == CURLE_OK && !eastStarWsStop.load())
+				{
+					curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
+					curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, nullptr);
+					curl_easy_setopt(curl, CURLOPT_XFERINFODATA, nullptr);
+
+					curl_socket_t sock = CURL_SOCKET_BAD;
+					curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, &sock);
+					eastStarWsConnected = true;
+
+					const auto connectedAt = std::chrono::steady_clock::now();
+					lastHealthy = connectedAt;
+					auto lastStateCheck = connectedAt;
+					auto lastStateSent = connectedAt;
+					auto lastPingSent = connectedAt;
+					bool awaitPong = false;
+					EastStarLiveState lastSentState;
+					{
+						std::lock_guard<std::mutex> lock(eastStarWsMutex);
+						lastSentState = eastStarWsDesiredState;
+					}
+					bool linkBroken = false;
+					if (lastSentState.valid)
+					{
+						if (!EastStarSendWsFrame(curl, sock, EastStarBuildStateJson(lastSentState), CURLWS_TEXT))
+							linkBroken = true;
+						else
+							lastStateSent = std::chrono::steady_clock::now();
+					}
+
+					std::string recvBuf;
+					bool recvOverflow = false;
+					char chunk[1024];
+
+					while (!eastStarWsStop.load() && !linkBroken)
+					{
+						while (!eastStarWsStop.load())
+						{
+							size_t rlen = 0;
+							const struct curl_ws_frame* meta = nullptr;
+							const CURLcode recvRes = curl_ws_recv(curl, chunk, sizeof(chunk), &rlen, &meta);
+							if (recvRes == CURLE_AGAIN)
+								break;
+							if (recvRes != CURLE_OK)
+							{
+								linkBroken = true;
+								break;
+							}
+							if (!meta)
+								continue;
+							if (meta->flags & CURLWS_CLOSE)
+							{
+								linkBroken = true;
+								break;
+							}
+							if (meta->flags & CURLWS_TEXT)
+							{
+								if (rlen > 0)
+								{
+									if (!recvOverflow && recvBuf.size() + rlen <= 4096)
+										recvBuf.append(chunk, rlen);
+									else
+										recvOverflow = true;
+								}
+								if (meta->bytesleft == 0 && !(meta->flags & CURLWS_CONT))
+								{
+									if (!recvOverflow && !recvBuf.empty())
+									{
+										rapidjson_document doc;
+										doc.Parse(recvBuf.data(), recvBuf.size());
+										if (!doc.HasParseError() && doc.IsObject() && doc.HasMember("type") && doc["type"].IsString())
+										{
+											const std::string_view type(doc["type"].GetString(), doc["type"].GetStringLength());
+											if (type == "pong")
+											{
+												awaitPong = false;
+												lastHealthy = std::chrono::steady_clock::now();
+											}
+											else if (type == "kick" && doc.HasMember("uid") && doc["uid"].IsString())
+											{
+												const std::string_view uid(doc["uid"].GetString(), doc["uid"].GetStringLength());
+												if (EastStarValidKickUid(uid))
+												{
+													std::lock_guard<std::mutex> lock(eastStarKickMutex);
+													if (eastStarPendingKicks.size() < 256)
+														eastStarPendingKicks.emplace_back(uid);
+												}
+											}
+										}
+									}
+									recvBuf.clear();
+									recvOverflow = false;
+								}
+							}
+							else if (meta->bytesleft == 0 && !(meta->flags & CURLWS_CONT))
+							{
+								recvBuf.clear();
+								recvOverflow = false;
+							}
+						}
+						if (linkBroken || eastStarWsStop.load())
+							break;
+
+						const auto loopNow = std::chrono::steady_clock::now();
+						if (loopNow - connectedAt >= 5s)
+						{
+							attempt = 0;
+							lastHealthy = loopNow;
+						}
+
+						if (loopNow - lastStateCheck >= 1s)
+						{
+							lastStateCheck = loopNow;
+							EastStarLiveState desired;
+							{
+								std::lock_guard<std::mutex> lock(eastStarWsMutex);
+								desired = eastStarWsDesiredState;
+							}
+							if (desired.valid && (!lastSentState.valid || (desired != lastSentState && loopNow - lastStateSent >= 3s)))
+							{
+								if (!EastStarSendWsFrame(curl, sock, EastStarBuildStateJson(desired), CURLWS_TEXT))
+								{
+									linkBroken = true;
+									break;
+								}
+								lastSentState = std::move(desired);
+								lastStateSent = loopNow;
+								lastHealthy = loopNow;
+							}
+						}
+
+						if (awaitPong && (loopNow - lastPingSent >= 10s))
+						{
+							spdlog::warn("[EastStar WS] Ping timeout; reconnecting.");
+							break;
+						}
+						if (!awaitPong && (loopNow - lastPingSent >= 30s))
+						{
+							if (!EastStarSendWsFrame(curl, sock, R"({"type":"ping"})", CURLWS_TEXT))
+								break;
+							lastPingSent = loopNow;
+							awaitPong = true;
+						}
+
+						if (sock != CURL_SOCKET_BAD)
+						{
+							fd_set rfds;
+							FD_ZERO(&rfds);
+							FD_SET(sock, &rfds);
+							timeval tv{ 0, 200000 };
+							select(0, &rfds, nullptr, nullptr, &tv);
+						}
+						else
+							std::this_thread::sleep_for(200ms);
+					}
+
+					eastStarWsConnected = false;
+					if (eastStarWsStop.load() && !linkBroken)
+						EastStarSendWsFrame(curl, sock, "", CURLWS_CLOSE);
+				}
+			}
+			curl_easy_cleanup(curl);
+		}
+		eastStarWsConnected = false;
+		if (eastStarWsStop.load())
+			break;
+
+		const int waitSec = backoffSec[std::min(attempt, 4)];
+		if (attempt < 4)
+			++attempt;
+		const auto sleepUntil = std::chrono::steady_clock::now() + std::chrono::seconds(waitSec) +
+			std::chrono::milliseconds(EastStarRandomJitterMs(1000));
+		while (!eastStarWsStop.load() && std::chrono::steady_clock::now() < sleepUntil)
+		{
+			const auto nowPoint = std::chrono::steady_clock::now();
+			if (nowPoint - lastHealthy >= 60s &&
+				(lastFallbackBeat == std::chrono::steady_clock::time_point{} || nowPoint - lastFallbackBeat >= 60s))
+			{
+				lastFallbackBeat = nowPoint;
+				const std::string emptyJson = "{}";
+				EastStarRequest(base + "/server/heartbeat", "POST", boot, {}, nullptr, 2500L, &emptyJson);
+			}
+			std::this_thread::sleep_for(200ms);
+		}
+	}
+
+	eastStarWsConnected = false;
+	eastStarWsRunning = false;
+}
+
+void StartEastStarWebsocket(const std::string& base, const std::string& boot, const ServerPresence* presence)
+{
+	if (!EastStarGameServer() || !base.starts_with("https://") || !IsHex(boot, 32))
+		return;
+	const EastStarLiveState captured = EastStarCapturePresenceState(presence ? presence : (g_pServerPresence ? g_pServerPresence->GetActivePresence() : nullptr));
+	{
+		std::lock_guard<std::mutex> lock(eastStarWsMutex);
+		if (eastStarWsRunning.load() && eastStarWsBase == base && eastStarWsBoot == boot)
+		{
+			if (captured.valid)
+				eastStarWsDesiredState = captured;
+			return;
+		}
+	}
+	eastStarWsStop = true;
+	if (eastStarWsThread.joinable())
+		eastStarWsThread.join();
+	{
+		std::lock_guard<std::mutex> lock(eastStarWsMutex);
+		eastStarWsBase = base;
+		eastStarWsBoot = boot;
+		eastStarWsDesiredState = captured;
+	}
+	eastStarWsStop = false;
+	eastStarWsConnected = false;
+	eastStarWsRunning = true;
+	try
+	{
+		eastStarWsThread = std::thread(EastStarWebsocketLoop);
+	}
+	catch (const std::system_error& error)
+	{
+		eastStarWsRunning = false;
+		spdlog::warn("Could not start EastStar WebSocket worker: {}", error.what());
+	}
+}
+
+void StopEastStarWebsocket()
+{
+	eastStarWsStop = true;
+	if (eastStarWsThread.joinable())
+		eastStarWsThread.join();
+	eastStarWsConnected = false;
+	eastStarWsRunning = false;
+	{
+		std::lock_guard<std::mutex> lock(eastStarWsMutex);
+		eastStarWsBase.clear();
+		eastStarWsBoot.clear();
+		eastStarWsDesiredState = {};
+	}
+	{
+		std::lock_guard<std::mutex> lock(eastStarKickMutex);
+		eastStarPendingKicks.clear();
+	}
+}
+
+void ServiceEastStarWebsocket(const std::string& base, const std::string& boot)
+{
+	if (!EastStarGameServer())
+		return;
+	const ServerPresence* presence = g_pServerPresence ? g_pServerPresence->GetActivePresence() : nullptr;
+	const EastStarLiveState captured = EastStarCapturePresenceState(presence);
+	if (captured.valid)
+	{
+		std::lock_guard<std::mutex> lock(eastStarWsMutex);
+		eastStarWsDesiredState = captured;
+	}
+	if (!eastStarWsRunning.load() && *g_pMasterServerManager->m_sOwnServerId && IsHex(boot, 32))
+		StartEastStarWebsocket(base, boot, presence);
+	if (!eastStarWsRunning.load())
+		ServiceEastStarHeartbeat(base, boot);
+
+	std::deque<std::string> kicks;
+	{
+		std::lock_guard<std::mutex> lock(eastStarKickMutex);
+		kicks.swap(eastStarPendingKicks);
+	}
+	if (!kicks.empty() && g_pGlobals && g_pClientArray && CBaseClient__Disconnect)
+	{
+		for (const auto& uid : kicks)
+		{
+			for (int index = 0; index < g_pGlobals->m_nMaxClients; ++index)
+			{
+				CBaseClient* player = &g_pClientArray[index];
+				if (!player->m_bFakePlayer && player->m_Signon >= eSignonState::CONNECTED && uid == player->m_UID)
+				{
+					spdlog::info("[EastStar] Disconnecting banned player UID {}", uid);
+					CBaseClient__Disconnect(player, 1, "Banned from EastStar");
+				}
+			}
+		}
 	}
 }
 

@@ -50,7 +50,7 @@ if (workerName || databaseId) {
 }
 
 const catalog = validateRegistry(await readRegistry());
-const modules = ['registry', 'runtime', 'request-limits', 'web-auth', 'registry-notifications', 'match-services', 'anticheat', 'server-probes', 'website', 'master'];
+const modules = ['registry', 'runtime', 'request-limits', 'web-auth', 'registry-notifications', 'match-services', 'anticheat', 'server-probes', 'server-hub', 'website', 'master'];
 const starterPdata = Buffer.from((await read('src/upstream/default-pdata.base64')).trim(), 'base64');
 if (starterPdata.length !== 56306 || starterPdata.readUInt32LE(0) !== 231) throw new Error('Unexpected upstream starter pdata');
 // Version 231 stores credits as the fifth 32-bit field in the persistence schema.
@@ -67,7 +67,7 @@ const hasWebsite = await access(new URL('index.html', websiteSource)).then(() =>
 await rm(output, { recursive: true, force: true });
 await Promise.all([mkdir(workerOutput, { recursive: true }), mkdir(assetsOutput, { recursive: true })]);
 await Promise.all(modules.map(name => cp(new URL(`src/${name}.mjs`, root), new URL(`${name}.mjs`, workerOutput))));
-await writeFile(new URL('index.mjs', workerOutput), `import { createMaster } from './master.mjs';\nimport { withRequestLimits } from './request-limits.mjs';\nimport { scheduleServerProbes } from './server-probes.mjs';\n\nexport default {\n  fetch: withRequestLimits(createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)})),\n  scheduled: scheduleServerProbes\n};\n`);
+await writeFile(new URL('index.mjs', workerOutput), `import { createMaster } from './master.mjs';\nimport { withRequestLimits } from './request-limits.mjs';\nimport { scheduleServerProbes } from './server-probes.mjs';\nexport { ServerStatusHub } from './server-hub.mjs';\n\nexport default {\n  fetch: withRequestLimits(createMaster(${JSON.stringify(catalog)}, ${JSON.stringify(starter)})),\n  scheduled: scheduleServerProbes\n};\n`);
 await writeFile(new URL('index.txt', assetsOutput), await read('public-info.txt'));
 
 if (hasWebsite) {

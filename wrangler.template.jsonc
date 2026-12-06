@@ -25,6 +25,14 @@
     { "name": "EASTSTAR_LOGIN_SERVICE_LIMIT", "namespace_id": "43018503", "simple": { "limit": 300, "period": 60 } },
     { "name": "EASTSTAR_PUBLIC_IP_LIMIT", "namespace_id": "43018504", "simple": { "limit": 120, "period": 60 } }
   ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SERVER_HUB", "class_name": "ServerStatusHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ServerStatusHub"] }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

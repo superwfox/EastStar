@@ -5,7 +5,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node --check src/master.mjs && node --check src/request-limits.mjs && node --check src/match-services.mjs && node --check src/anticheat.mjs && node --check src/server-probes.mjs && node --check src/registry.mjs && node --check scripts/build.mjs && node --check scripts/check-registry-pr.mjs && node --check scripts/prepare-upstream.mjs && node --check scripts/probe-game-servers.mjs",
+    "check": "node --check src/master.mjs && node --check src/request-limits.mjs && node --check src/match-services.mjs && node --check src/anticheat.mjs && node --check src/server-probes.mjs && node --check src/server-hub.mjs && node --check src/website.mjs && node --check src/web-auth.mjs && node --check src/registry-notifications.mjs && node --check src/registry.mjs && node --check src/runtime.mjs && node --check scripts/build.mjs && node --check scripts/check-registry-pr.mjs && node --check scripts/prepare-upstream.mjs && node --check scripts/probe-game-servers.mjs",
     "test": "node --test tests/*.test.mjs"
   }
 }

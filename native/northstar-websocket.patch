@@ -1,0 +1,74 @@
+diff --git a/launcher/primedev/cmake/Findlibcurl.cmake b/launcher/primedev/cmake/Findlibcurl.cmake
+index f28f99b..6a9b0ad 100644
+--- a/launcher/primedev/cmake/Findlibcurl.cmake
++++ b/launcher/primedev/cmake/Findlibcurl.cmake
+@@ -10,9 +10,24 @@ if(NOT libcurl_FOUND)
+         CACHE BOOL "Build curl EXE"
+         )
+     set(HTTP_ONLY
+-        ON
+-        CACHE BOOL "Only build HTTP and HTTPS"
++        OFF
++        CACHE BOOL "Only build HTTP and HTTPS" FORCE
+         )
++    set(CURL_DISABLE_DICT ON CACHE BOOL "Disable DICT")
++    set(CURL_DISABLE_FILE ON CACHE BOOL "Disable FILE")
++    set(CURL_DISABLE_FTP ON CACHE BOOL "Disable FTP")
++    set(CURL_DISABLE_GOPHER ON CACHE BOOL "Disable Gopher")
++    set(CURL_DISABLE_IMAP ON CACHE BOOL "Disable IMAP")
++    set(CURL_DISABLE_IPFS ON CACHE BOOL "Disable IPFS")
++    set(CURL_DISABLE_LDAP ON CACHE BOOL "Disable LDAP")
++    set(CURL_DISABLE_LDAPS ON CACHE BOOL "Disable LDAPS")
++    set(CURL_DISABLE_MQTT ON CACHE BOOL "Disable MQTT")
++    set(CURL_DISABLE_POP3 ON CACHE BOOL "Disable POP3")
++    set(CURL_DISABLE_RTSP ON CACHE BOOL "Disable RTSP")
++    set(CURL_DISABLE_SMTP ON CACHE BOOL "Disable SMTP")
++    set(CURL_DISABLE_TELNET ON CACHE BOOL "Disable Telnet")
++    set(CURL_DISABLE_TFTP ON CACHE BOOL "Disable TFTP")
++    set(CURL_DISABLE_WEBSOCKETS OFF CACHE BOOL "Enable WebSocket" FORCE)
+     set(CURL_ENABLE_SSL
+         ON
+         CACHE BOOL "Enable SSL support"
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index 9006ba3..0875e4e 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -1114,7 +1114,7 @@ void MasterServerManager::ServiceEastStarPersistence()
+ 	{
+ 		const auto boot = EastStarBoot();
+ 		const std::string base = Cvar_ns_masterserver_hostname->GetString();
+-		ServiceEastStarHeartbeat(base, boot);
++		ServiceEastStarWebsocket(base, boot);
+ 		ServiceEastStarOutbox(base, boot);
+ 	}
+ }
+@@ -1534,6 +1534,7 @@ void MasterServerPresenceReporter::CreatePresence(const ServerPresence* pServerP
+ 	m_nNumRegistrationAttempts = 0;
+ 	if (EastStarGameServer())
+ 	{
++		StopEastStarWebsocket();
+ 		std::lock_guard<std::mutex> guard(eastStarRunMutex);
+ 		eastStarSigningKey.clear();
+ 		eastStarBootId = EastStarRandomId();
+@@ -1594,6 +1595,7 @@ void MasterServerPresenceReporter::DestroyPresence(const ServerPresence* pServer
+ 			addServerFuture.wait();
+ 			RunFrame(0, pServerPresence);
+ 		}
++		StopEastStarWebsocket();
+ 		const std::string base = Cvar_ns_masterserver_hostname->GetString();
+ 		if (eastStarOutboxTask.valid())
+ 			eastStarOutboxTask.get();
+@@ -1681,8 +1683,11 @@ void MasterServerPresenceReporter::RunFrame(double flCurrentTime, const ServerPr
+ 				sizeof(g_pMasterServerManager->m_sOwnServerAuthToken) - 1);
+ 			if (EastStarGameServer())
+ 			{
+-				std::lock_guard<std::mutex> guard(eastStarRunMutex);
+-				eastStarSigningKey = resultData.serverAuthToken.value();
++				{
++					std::lock_guard<std::mutex> guard(eastStarRunMutex);
++					eastStarSigningKey = resultData.serverAuthToken.value();
++				}
++				StartEastStarWebsocket(Cvar_ns_masterserver_hostname->GetString(), EastStarBoot(), pServerPresence);
+ 			}
+ 			break;
+ 		case MasterServerReportPresenceResult::FailedNoRetry:

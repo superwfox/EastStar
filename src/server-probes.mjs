@@ -17,7 +17,7 @@ export function completedPeriodicProbe(alias) {
 
 // Alias server_runs as run and bind the current time three times.
 // A fresh UDP result takes precedence. An offline UDP verdict requires a new reply to clear.
-export const serverRunOnline = `run.stopped_at IS NULL AND COALESCE((SELECT CASE
+export const serverProbeVerdict = `(SELECT CASE
   WHEN COUNT(*) FILTER (WHERE confirmed_at IS NULL) = ${offlineProbeCount} THEN 0
   WHEN MAX(scheduled_at + CASE WHEN CAST(strftime('%H', scheduled_at, 'unixepoch') AS INTEGER) < 17
     THEN 300 ELSE 1800 END) + ${claimWindow + replyWindow} > ? THEN 1
@@ -26,7 +26,42 @@ END FROM (
   WHERE recent.server_id = run.server_id AND recent.boot_id = run.boot_id
     AND ${completedPeriodicProbe('recent')}
   ORDER BY recent.scheduled_at DESC LIMIT ${offlineProbeCount}
-) AS recent_results), MAX(COALESCE(run.last_heartbeat_at, 0), run.started_at) > ? - ${heartbeatTimeout})`;
+) AS recent_results)`;
+
+export const heartbeatOnline = `MAX(COALESCE(run.last_heartbeat_at, 0), run.started_at) > ? - ${heartbeatTimeout}`;
+
+// Alias server_runs as run and bind the current time twice.
+// Returns 0 (UDP veto: 3 consecutive misses), 1 (fresh reachable UDP result), or NULL (no recent UDP result).
+export const serverRunOnline = `run.stopped_at IS NULL AND COALESCE(${serverProbeVerdict}, ${heartbeatOnline})`;
+
+export function serverHubStub(env) {
+  return env?.SERVER_HUB ? env.SERVER_HUB.get(env.SERVER_HUB.idFromName('global')) : null;
+}
+
+export async function readServerHubSnapshot(env) {
+  const hub = serverHubStub(env);
+  if (!hub) return {};
+  try {
+    const snapshot = await hub.getSnapshot();
+    return snapshot && typeof snapshot === 'object' ? snapshot : {};
+  } catch {
+    return {};
+  }
+}
+
+export function liveServerState(run, snapshot) {
+  if (!run || run.stopped_at != null) return null;
+  const entry = snapshot?.[run.server_id];
+  return entry && entry.bootId === run.boot_id ? entry : null;
+}
+
+export function isServerRunOnline(run, live) {
+  if (!run || run.stopped_at != null) return false;
+  if (run.probe_verdict !== null && run.probe_verdict !== undefined) {
+    return Number(run.probe_verdict) === 1;
+  }
+  return Boolean(live || run.heartbeat_online);
+}
 
 export async function recordServerHeartbeat(db, server) {
   const saved = await query(db, `UPDATE server_runs SET last_heartbeat_at = ?
