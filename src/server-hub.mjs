@@ -30,6 +30,14 @@ function safeClose(ws, code = 1000, reason = 'closed') {
   } catch {}
 }
 
+function markReplacedAndClose(ws, reason = 'replaced') {
+  try {
+    const attachment = ws.deserializeAttachment();
+    ws.serializeAttachment({ ...(attachment && typeof attachment === 'object' ? attachment : null), replaced: true });
+  } catch {}
+  safeClose(ws, 1000, reason);
+}
+
 export class ServerStatusHub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -53,7 +61,7 @@ export class ServerStatusHub extends DurableObject {
     }
 
     for (const existing of this.ctx.getWebSockets(serverId)) {
-      safeClose(existing, 1000, 'replaced');
+      markReplacedAndClose(existing, 'replaced');
     }
 
     const pair = new WebSocketPair();
@@ -96,6 +104,10 @@ export class ServerStatusHub extends DurableObject {
     if (data.type !== 'state') return;
 
     const current = ws.deserializeAttachment();
+    if (current?.replaced === true) {
+      safeClose(ws, 1000, 'replaced');
+      return;
+    }
     if (!current || !idPattern.test(current.serverId ?? '') || !idPattern.test(current.bootId ?? '')) {
       safeClose(ws, 1008, 'missing_state');
       return;
@@ -129,7 +141,7 @@ export class ServerStatusHub extends DurableObject {
     const snapshot = {};
     for (const ws of this.ctx.getWebSockets()) {
       const state = ws.deserializeAttachment();
-      if (!state?.serverId) continue;
+      if (!state?.serverId || state.replaced === true) continue;
       const existing = snapshot[state.serverId];
       if (!existing || (state.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
         snapshot[state.serverId] = state;
@@ -138,11 +150,26 @@ export class ServerStatusHub extends DurableObject {
     return snapshot;
   }
 
+  disconnectServer(serverId, bootId) {
+    if (typeof serverId !== 'string' || !idPattern.test(serverId)) return 0;
+    if (bootId !== undefined && bootId !== null && (typeof bootId !== 'string' || !idPattern.test(bootId))) return 0;
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets(serverId)) {
+      const state = ws.deserializeAttachment();
+      if (state?.serverId && state.serverId !== serverId) continue;
+      if (bootId && state?.bootId !== bootId) continue;
+      markReplacedAndClose(ws, 'replaced');
+      closed++;
+    }
+    return closed;
+  }
+
   broadcastKick(uid) {
     if (typeof uid !== 'string' || !uidPattern.test(uid) || BigInt(uid) > 18446744073709551615n) return 0;
     const payload = JSON.stringify({ type: 'kick', uid });
     let sent = 0;
     for (const ws of this.ctx.getWebSockets()) {
+      if (ws.deserializeAttachment()?.replaced === true) continue;
       try {
         ws.send(payload);
         sent++;

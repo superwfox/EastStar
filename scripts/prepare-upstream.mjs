@@ -78,6 +78,7 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar_handling.cfg'), join(serverConfigs, 'eaststar_handling.cfg'));
   const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
   copyFileSync(join(root, 'native', 'eaststar_dedicated_restart.nut'), join(serverScripts, 'eaststar_dedicated_restart.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_ttdm_metrics.nut'), join(serverScripts, 'eaststar_ttdm_metrics.nut'));
   copyFileSync(join(root, 'native', 'eaststar_team_balance.nut'), join(serverScripts, 'eaststar_team_balance.nut'));
   copyFileSync(join(root, 'native', 'eaststar_team_switch.nut'), join(serverScripts, 'eaststar_team_switch.nut'));
   copyFileSync(join(root, 'native', 'eaststar_afk.nut'), join(serverScripts, 'eaststar_afk.nut'));
@@ -87,15 +88,13 @@ if (verify) {
   const serverMod = JSON.parse(readFileSync(serverManifest, 'utf8'));
   serverMod.ConVars.push(
     { Name: 'ns_eaststar_team_balance', DefaultValue: '1' },
-    { Name: 'ns_eaststar_balance_received_penalty', DefaultValue: '1.0' },
-    { Name: 'ns_eaststar_balance_danger_min_damage', DefaultValue: '0' },
     { Name: 'ns_eaststar_team_switch', DefaultValue: '1' },
     { Name: 'ns_eaststar_afk', DefaultValue: '1' },
     { Name: 'ns_eaststar_titan_limit', DefaultValue: '1' },
     { Name: 'ns_eaststar_warmup_bench', DefaultValue: '1' },
     { Name: 'ns_eaststar_spawn_protection', DefaultValue: '1' }
   );
-  serverMod.Scripts.push({
+  serverMod.Scripts.push({ Path: 'eaststar_ttdm_metrics.nut', RunOn: 'SERVER && MP && !LOBBY', ServerCallback: { After: 'EastStarMetrics_Init' } }, {
     Path: 'eaststar_team_balance.nut',
     RunOn: 'SERVER && MP && !LOBBY',
     ServerCallback: { After: 'EastStarBalance_Init' }

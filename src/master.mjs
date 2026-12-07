@@ -383,6 +383,16 @@ export function createMaster(registry, starterData) {
         }
         if (path === '/server/remove_server' && request.method === 'DELETE') {
           await query(db, 'UPDATE server_runs SET stopped_at = ? WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', now(), server.id, server.boot).run();
+          const hub = serverHubStub(env);
+          if (hub) {
+            const cleanup = Promise.resolve()
+              .then(() => hub.disconnectServer(server.id, server.boot))
+              .catch(error => {
+                console.error('Failed to disconnect server socket:', error);
+              });
+            if (ctx?.waitUntil) ctx.waitUntil(cleanup);
+            else await cleanup;
+          }
           return json({ success: true });
         }
         const running = await query(db, 'SELECT map, playlist, max_players FROM server_runs WHERE server_id = ? AND boot_id = ? AND stopped_at IS NULL', server.id, server.boot).first();

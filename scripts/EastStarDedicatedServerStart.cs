@@ -14,23 +14,20 @@ using System.Threading;
 public sealed class EastStarDedicatedTui
 {
     private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled",
-        "team_balance", "team_switch", "afk", "handling", "titan_limit", "warmup_bench", "spawn_protection", "balance_received_penalty", "balance_danger_min_damage" };
+        "team_balance", "team_switch", "afk", "handling", "titan_limit", "warmup_bench", "spawn_protection" };
     private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码",
         "对局平衡", "自由换边", "挂机检测", "手感增强", "泰坦种类平衡", "暖服缓冲", "重生保护" };
     private static readonly int[] ConfigOrder = Enumerable.Range(0, ConfigLabels.Length)
         .OrderByDescending(index => ConfigLabels[index].Length).ToArray();
     private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat", "",
         "ns_eaststar_team_balance", "ns_eaststar_team_switch", "ns_eaststar_afk", "", "ns_eaststar_titan_limit", "ns_eaststar_warmup_bench",
-        "ns_eaststar_spawn_protection", "ns_eaststar_balance_received_penalty", "ns_eaststar_balance_danger_min_damage" };
+        "ns_eaststar_spawn_protection" };
     private const int PasswordOption = 5;
     private const int HandlingOption = 9;
-    private static readonly int FirstBalanceNumber = ConfigLabels.Length;
-    private const int BalanceNumberLength = 16;
     private const int PasswordCharacterLimit = 32;
     private const string PasswordCommand = "/password";
     private const string PasswordSetting = "password_dpapi";
     private readonly bool[] config = { true, true, true, false, true, false, true, true, true, true, true, true, true };
-    private readonly string[] balanceNumbers = { "1.0", "0" };
     private bool restartOnLowTps { get { return config[0]; } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
     private const string ChatPrefix = "\uff1a";
@@ -143,12 +140,7 @@ public sealed class EastStarDedicatedTui
                 if (parts[0] == PasswordSetting)
                     protectedPassword = parts[1];
                 int index = Array.IndexOf(ConfigKeys, parts[0]);
-                if (index >= FirstBalanceNumber)
-                {
-                    if (IsBalanceNumber(parts[1]))
-                        balanceNumbers[index - FirstBalanceNumber] = parts[1];
-                }
-                else if (index >= 0 && (parts[1] == "0" || parts[1] == "1"))
+                if (index >= 0 && (parts[1] == "0" || parts[1] == "1"))
                 {
                     config[index] = parts[1] == "1";
                     if (index == PasswordOption)
@@ -389,15 +381,7 @@ public sealed class EastStarDedicatedTui
 
     private string ConfigValue(int index)
     {
-        if (index >= FirstBalanceNumber)
-            return balanceNumbers[index - FirstBalanceNumber];
         return config[index] ? "1" : "0";
-    }
-
-    private static bool IsBalanceNumber(string value)
-    {
-        double parsed;
-        return value.Length <= BalanceNumberLength && ReadNumber(value, out parsed) && parsed >= 0;
     }
 
     private static string EncodePassword(byte[] bytes)

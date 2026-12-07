@@ -25,7 +25,6 @@ struct EastStarSwitchRank
 {
 	entity player
 	string uid
-	float damagePerLife
 	float relative
 }
 
@@ -65,7 +64,7 @@ void function EastStarSwitch_Remind()
 	if ( GetConVarBool( "ns_eaststar_enabled" ) && GetConVarBool( "ns_eaststar_team_switch" ) &&
 		GetConVarBool( "ns_allow_team_change" ) && EastStarSwitch_ModeAllowed() )
 		Chat_ServerBroadcast( "自由换边：在聊天或控制台输入 !switch 或 ！switch。" +
-			( isTtdm ? "泰坦争斗满房时，开局 3 分钟后可按比分差和命均发起全场换边。"
+			( isTtdm ? "泰坦争斗满房时，开局 3 分钟后可按比分差和相对强度发起全场换边。"
 				: "满房时按当局 K/D 交换。" ) )
 }
 
@@ -177,10 +176,9 @@ int function EastStarSwitch_CompareRank( EastStarSwitchRank left, EastStarSwitch
 	return SortStringAlphabetize( left.uid, right.uid )
 }
 
-array<EastStarSwitchRank> function EastStarSwitch_RankTeam( int team )
+array<EastStarSwitchRank> function EastStarSwitch_RankTeam( int team, table<string, float> strengthByUid )
 {
 	array<EastStarSwitchRank> ranking
-	float total = 0.0
 	foreach ( entity player in GetPlayerArrayOfTeam( team ) )
 	{
 		if ( player.IsBot() || IsPrivateMatchSpectator( player ) )
@@ -194,19 +192,8 @@ array<EastStarSwitchRank> function EastStarSwitch_RankTeam( int team )
 		EastStarSwitchRank rank = { ... }
 		rank.player = player
 		rank.uid = uid
-		rank.damagePerLife = float( damage ) / ( player.GetPlayerGameStat( PGS_DEATHS ) + 1 )
-		total += rank.damagePerLife
+		rank.relative = ( uid in strengthByUid ) ? strengthByUid[uid] : 0.0
 		ranking.append( rank )
-	}
-	if ( ranking.len() == 0 )
-		return ranking
-
-	float mean = total / ranking.len()
-	for ( int i = 0; i < ranking.len(); i++ )
-	{
-		EastStarSwitchRank rank = ranking[i]
-		rank.relative = rank.damagePerLife / mean
-		ranking[i] = rank
 	}
 	ranking.sort( EastStarSwitch_CompareRank )
 	return ranking
@@ -303,8 +290,11 @@ void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 		return
 	}
 
-	array<EastStarSwitchRank> imc = EastStarSwitch_RankTeam( TEAM_IMC )
-	array<EastStarSwitchRank> militia = EastStarSwitch_RankTeam( TEAM_MILITIA )
+	table<string, float> strengthByUid
+	foreach ( EastStarMetricsStrength entry in EastStarMetrics_ComputeStrengths() )
+		strengthByUid[entry.uid] <- entry.strength
+	array<EastStarSwitchRank> imc = EastStarSwitch_RankTeam( TEAM_IMC, strengthByUid )
+	array<EastStarSwitchRank> militia = EastStarSwitch_RankTeam( TEAM_MILITIA, strengthByUid )
 	array<int> selected = EastStarSwitch_SelectTtdmPairs( minint( gap, 15 ), capacity, imc, militia )
 	if ( selected.len() == 0 )
 	{
@@ -326,6 +316,6 @@ void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 		Chat_ServerPrivateMessage( left.player, "你已与对面的 " + right.player.GetPlayerName() + " 交换队伍。", false )
 		Chat_ServerPrivateMessage( right.player, "你已与对面的 " + left.player.GetPlayerName() + " 交换队伍。", false )
 	}
-	Chat_ServerBroadcast( format( "双方比分相差 %d 分，已按命均交换 %d 对玩家。", gap, selected.len() ) )
+	Chat_ServerBroadcast( format( "双方比分相差 %d 分，已按相对强度交换 %d 对玩家。", gap, selected.len() ) )
 }
 #endif

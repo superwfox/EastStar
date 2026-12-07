@@ -142,11 +142,26 @@ void function EastStarTtdm_Finish()
 	foreach ( entity player in GetPlayerArray() )
 		EastStarTtdm_Record( player, false )
 
+	table<string, float> effDeathsByUid
+	bool attachMetrics = !file.att && EastStarMetrics_IsActive()
+	if ( attachMetrics )
+	{
+		foreach ( EastStarMetricsStrength entry in EastStarMetrics_ComputeStrengths() )
+			effDeathsByUid[entry.uid] <- entry.effectiveDeaths
+	}
+
 	array<table> players
 	array<table> timelines
-	foreach ( EastStarTtdmTrack track in file.tracks )
+	foreach ( string uid, EastStarTtdmTrack track in file.tracks )
 	{
-		players.append( { name = track.name, team = track.team, kills = track.kills, deaths = track.deaths, damage = track.score } )
+		table playerRow = { name = track.name, team = track.team, kills = track.kills, deaths = track.deaths, damage = track.score }
+		if ( attachMetrics )
+		{
+			float eff = ( uid in effDeathsByUid ) ? effDeathsByUid[uid] : max( float( track.deaths ) + 1.0, 1.0 )
+			playerRow.effective_deaths <- floor( eff * 10000.0 + 0.5 ) / 10000.0
+			playerRow.damage_breakdown <- EastStarMetrics_GetBreakdown( uid )
+		}
+		players.append( playerRow )
 		if ( track.samples >= ( file.att ? 1440 : 900 ) && track.samples <= ( file.att ? 1800 : 1200 ) )
 			timelines.append( { player = track.name, timeline_hex = track.timeline } )
 	}

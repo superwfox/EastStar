@@ -5,6 +5,8 @@
 #include <atomic>
 #include <bcrypt.h>
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -380,7 +382,9 @@ void ServiceEastStarHeartbeat(const std::string& base, const std::string& boot)
 	{
 		request = std::async(std::launch::async, [base, boot] {
 			const std::string body = "{}";
-			EastStarRequest(base + "/server/heartbeat", "POST", boot, {}, nullptr, 2500L, &body);
+			const auto response = EastStarRequest(base + "/server/heartbeat", "POST", boot, {}, nullptr, 2500L, &body);
+			if (response.status < 200 || response.status >= 300)
+				spdlog::warn("[EastStar] Fallback HTTP heartbeat failed (HTTP {}).", response.status);
 		});
 	}
 	catch (const std::system_error& error)
@@ -407,7 +411,35 @@ EastStarLiveState eastStarWsDesiredState;
 std::atomic<bool> eastStarWsRunning = false;
 std::atomic<bool> eastStarWsStop = false;
 std::atomic<bool> eastStarWsConnected = false;
-std::thread eastStarWsThread;
+std::atomic<int64_t> eastStarWsLastAckSec{ 0 };
+std::atomic<bool> eastStarWsFallbackLogged = false;
+
+struct EastStarWsThreadGuard
+{
+	std::thread thread;
+
+	~EastStarWsThreadGuard()
+	{
+		eastStarWsStop = true;
+		if (thread.joinable())
+		{
+			const HANDLE handle = static_cast<HANDLE>(thread.native_handle());
+			if (handle && WaitForSingleObject(handle, 2000) == WAIT_OBJECT_0)
+				thread.join();
+			else
+				thread.detach();
+		}
+	}
+};
+
+EastStarWsThreadGuard eastStarWsThread;
+
+int64_t EastStarSteadyNowSec()
+{
+	const int64_t sec = std::chrono::duration_cast<std::chrono::seconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+	return sec > 0 ? sec : 1;
+}
 
 std::mutex eastStarKickMutex;
 std::deque<std::string> eastStarPendingKicks;
@@ -516,39 +548,59 @@ int EastStarWsProgress(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_o
 	return 0;
 }
 
-bool EastStarSendWsFrame(CURL* curl, curl_socket_t sock, std::string_view payload, unsigned int flags)
+bool EastStarSendWsFrame(CURL* curl, curl_socket_t sock, std::string_view payload, unsigned int flags,
+	const char* label = "frame", bool abortOnStop = true)
 {
 	const char* ptr = payload.data();
 	size_t remaining = payload.size();
-	const auto deadline = std::chrono::steady_clock::now() + 5s;
+	const auto deadline = std::chrono::steady_clock::now() + (abortOnStop ? 5s : 500ms);
 	while (true)
 	{
+		if ((abortOnStop && eastStarWsStop.load()) || std::chrono::steady_clock::now() >= deadline)
+		{
+			if (abortOnStop && !eastStarWsStop.load())
+				spdlog::warn("[EastStar WS] Send {} failed (timeout); reconnecting.", label);
+			return false;
+		}
 		size_t sent = 0;
 		const CURLcode res = curl_ws_send(curl, ptr, remaining, &sent, 0, flags);
-		if (res == CURLE_OK)
+		if (res == CURLE_OK && (remaining == 0 || sent > 0))
 		{
-			ptr += sent;
-			remaining -= sent;
+			const size_t step = std::min(sent, remaining);
+			ptr += step;
+			remaining -= step;
 			if (remaining == 0)
 				return true;
 			continue;
 		}
-		if (res == CURLE_AGAIN)
+		const bool zeroProgressOk = (res == CURLE_OK && sent == 0 && remaining > 0);
+		if (res == CURLE_AGAIN || zeroProgressOk)
 		{
-			if (eastStarWsStop.load() || std::chrono::steady_clock::now() >= deadline)
+			if ((abortOnStop && eastStarWsStop.load()) || std::chrono::steady_clock::now() >= deadline)
+			{
+				if (abortOnStop && !eastStarWsStop.load())
+					spdlog::warn("[EastStar WS] Send {} failed (timeout); reconnecting.", label);
 				return false;
-			if (sock != CURL_SOCKET_BAD)
+			}
+			if (!zeroProgressOk && sock != CURL_SOCKET_BAD)
 			{
 				fd_set wfds;
 				FD_ZERO(&wfds);
 				FD_SET(sock, &wfds);
 				timeval tv{ 0, 200000 };
-				select(0, nullptr, &wfds, nullptr, &tv);
+				if (select(0, nullptr, &wfds, nullptr, &tv) < 0)
+				{
+					if (abortOnStop && !eastStarWsStop.load())
+						spdlog::warn("[EastStar WS] Send {} failed (select WSA error {}); reconnecting.", label, WSAGetLastError());
+					return false;
+				}
 			}
 			else
 				std::this_thread::sleep_for(50ms);
 			continue;
 		}
+		if (abortOnStop && !eastStarWsStop.load())
+			spdlog::warn("[EastStar WS] Send {} failed ({}); reconnecting.", label, curl_easy_strerror(res));
 		return false;
 	}
 }
@@ -571,8 +623,9 @@ void EastStarWebsocketLoop()
 	const std::string wsUrl = "wss://" + base.substr(8) + "/server/ws";
 	constexpr int backoffSec[] = { 2, 4, 8, 15, 30 };
 	int attempt = 0;
-	auto lastHealthy = std::chrono::steady_clock::now();
-	std::chrono::steady_clock::time_point lastFallbackBeat{};
+	std::chrono::steady_clock::time_point lastFailLog{};
+	CURLcode lastFailCode = CURLE_OK;
+	long lastFailStatus = -1;
 
 	while (!eastStarWsStop.load())
 	{
@@ -605,13 +658,18 @@ void EastStarWebsocketLoop()
 					curl_socket_t sock = CURL_SOCKET_BAD;
 					curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, &sock);
 					eastStarWsConnected = true;
+					eastStarWsLastAckSec.store(EastStarSteadyNowSec());
+					lastFailLog = {};
+					lastFailCode = CURLE_OK;
+					lastFailStatus = -1;
+					spdlog::info("[EastStar WS] Connected.");
 
 					const auto connectedAt = std::chrono::steady_clock::now();
-					lastHealthy = connectedAt;
 					auto lastStateCheck = connectedAt;
 					auto lastStateSent = connectedAt;
 					auto lastPingSent = connectedAt;
 					bool awaitPong = false;
+					bool stableConnection = false;
 					EastStarLiveState lastSentState;
 					{
 						std::lock_guard<std::mutex> lock(eastStarWsMutex);
@@ -620,7 +678,7 @@ void EastStarWebsocketLoop()
 					bool linkBroken = false;
 					if (lastSentState.valid)
 					{
-						if (!EastStarSendWsFrame(curl, sock, EastStarBuildStateJson(lastSentState), CURLWS_TEXT))
+						if (!EastStarSendWsFrame(curl, sock, EastStarBuildStateJson(lastSentState), CURLWS_TEXT, "state"))
 							linkBroken = true;
 						else
 							lastStateSent = std::chrono::steady_clock::now();
@@ -632,8 +690,12 @@ void EastStarWebsocketLoop()
 
 					while (!eastStarWsStop.load() && !linkBroken)
 					{
-						while (!eastStarWsStop.load())
+						const auto drainDeadline = std::chrono::steady_clock::now() + 200ms;
+						for (int drainCount = 0; drainCount < 64 && !eastStarWsStop.load(); ++drainCount)
 						{
+							if (drainCount > 0 && std::chrono::steady_clock::now() >= drainDeadline)
+								break;
+
 							size_t rlen = 0;
 							const struct curl_ws_frame* meta = nullptr;
 							const CURLcode recvRes = curl_ws_recv(curl, chunk, sizeof(chunk), &rlen, &meta);
@@ -641,16 +703,41 @@ void EastStarWebsocketLoop()
 								break;
 							if (recvRes != CURLE_OK)
 							{
+								spdlog::warn("[EastStar WS] Recv failed ({}); reconnecting.", curl_easy_strerror(recvRes));
 								linkBroken = true;
 								break;
 							}
-							if (!meta)
-								continue;
+							if (!meta || (rlen == 0 && (meta->flags & (CURLWS_TEXT | CURLWS_BINARY | CURLWS_PING | CURLWS_PONG | CURLWS_CLOSE)) == 0))
+							{
+								spdlog::warn("[EastStar WS] Empty recv / unexpected EOF; reconnecting.");
+								linkBroken = true;
+								break;
+							}
 							if (meta->flags & CURLWS_CLOSE)
 							{
+								if (rlen >= 2)
+								{
+									const unsigned closeCode = (static_cast<unsigned>(static_cast<unsigned char>(chunk[0])) << 8) |
+										static_cast<unsigned char>(chunk[1]);
+									spdlog::warn("[EastStar WS] Peer closed connection (CURLWS_CLOSE, code {}); reconnecting.", closeCode);
+								}
+								else
+									spdlog::warn("[EastStar WS] Peer closed connection (CURLWS_CLOSE); reconnecting.");
 								linkBroken = true;
 								break;
 							}
+							if (meta->flags & CURLWS_PING)
+							{
+								if (meta->bytesleft == 0 &&
+									!EastStarSendWsFrame(curl, sock, std::string_view(chunk, std::min<size_t>(rlen, 125)), CURLWS_PONG, "pong"))
+								{
+									linkBroken = true;
+									break;
+								}
+								continue;
+							}
+							if (meta->flags & CURLWS_PONG)
+								continue;
 							if (meta->flags & CURLWS_TEXT)
 							{
 								if (rlen > 0)
@@ -672,7 +759,7 @@ void EastStarWebsocketLoop()
 											if (type == "pong")
 											{
 												awaitPong = false;
-												lastHealthy = std::chrono::steady_clock::now();
+												eastStarWsLastAckSec.store(EastStarSteadyNowSec());
 											}
 											else if (type == "kick" && doc.HasMember("uid") && doc["uid"].IsString())
 											{
@@ -700,10 +787,10 @@ void EastStarWebsocketLoop()
 							break;
 
 						const auto loopNow = std::chrono::steady_clock::now();
-						if (loopNow - connectedAt >= 5s)
+						if (!stableConnection && !awaitPong && (loopNow - connectedAt >= 5s))
 						{
 							attempt = 0;
-							lastHealthy = loopNow;
+							stableConnection = true;
 						}
 
 						if (loopNow - lastStateCheck >= 1s)
@@ -716,26 +803,29 @@ void EastStarWebsocketLoop()
 							}
 							if (desired.valid && (!lastSentState.valid || (desired != lastSentState && loopNow - lastStateSent >= 3s)))
 							{
-								if (!EastStarSendWsFrame(curl, sock, EastStarBuildStateJson(desired), CURLWS_TEXT))
+								if (!EastStarSendWsFrame(curl, sock, EastStarBuildStateJson(desired), CURLWS_TEXT, "state"))
 								{
 									linkBroken = true;
 									break;
 								}
 								lastSentState = std::move(desired);
 								lastStateSent = loopNow;
-								lastHealthy = loopNow;
 							}
 						}
 
 						if (awaitPong && (loopNow - lastPingSent >= 10s))
 						{
-							spdlog::warn("[EastStar WS] Ping timeout; reconnecting.");
+							spdlog::warn("[EastStar WS] Pong timeout; reconnecting.");
+							linkBroken = true;
 							break;
 						}
 						if (!awaitPong && (loopNow - lastPingSent >= 30s))
 						{
-							if (!EastStarSendWsFrame(curl, sock, R"({"type":"ping"})", CURLWS_TEXT))
+							if (!EastStarSendWsFrame(curl, sock, R"({"type":"ping"})", CURLWS_TEXT, "ping"))
+							{
+								linkBroken = true;
 								break;
+							}
 							lastPingSent = loopNow;
 							awaitPong = true;
 						}
@@ -746,7 +836,12 @@ void EastStarWebsocketLoop()
 							FD_ZERO(&rfds);
 							FD_SET(sock, &rfds);
 							timeval tv{ 0, 200000 };
-							select(0, &rfds, nullptr, nullptr, &tv);
+							if (select(0, &rfds, nullptr, nullptr, &tv) < 0)
+							{
+								spdlog::warn("[EastStar WS] Socket select failed (WSA error {}); reconnecting.", WSAGetLastError());
+								linkBroken = true;
+								break;
+							}
 						}
 						else
 							std::this_thread::sleep_for(200ms);
@@ -754,10 +849,43 @@ void EastStarWebsocketLoop()
 
 					eastStarWsConnected = false;
 					if (eastStarWsStop.load() && !linkBroken)
-						EastStarSendWsFrame(curl, sock, "", CURLWS_CLOSE);
+						EastStarSendWsFrame(curl, sock, "", CURLWS_CLOSE, "close", false);
+				}
+				else if (!eastStarWsStop.load())
+				{
+					long httpStatus = 0;
+					curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+					const auto failNow = std::chrono::steady_clock::now();
+					if (lastFailLog == std::chrono::steady_clock::time_point{} ||
+						perfRes != lastFailCode || httpStatus != lastFailStatus ||
+						failNow - lastFailLog >= 60s)
+					{
+						spdlog::warn("[EastStar WS] Connect failed: {} (HTTP {}).", curl_easy_strerror(perfRes), httpStatus);
+						lastFailLog = failNow;
+						lastFailCode = perfRes;
+						lastFailStatus = httpStatus;
+					}
+				}
+			}
+			else if (!eastStarWsStop.load())
+			{
+				const auto failNow = std::chrono::steady_clock::now();
+				if (lastFailLog == std::chrono::steady_clock::time_point{} || failNow - lastFailLog >= 60s)
+				{
+					spdlog::warn("[EastStar WS] Missing or invalid server credentials; cannot connect.");
+					lastFailLog = failNow;
 				}
 			}
 			curl_easy_cleanup(curl);
+		}
+		else if (!eastStarWsStop.load())
+		{
+			const auto failNow = std::chrono::steady_clock::now();
+			if (lastFailLog == std::chrono::steady_clock::time_point{} || failNow - lastFailLog >= 60s)
+			{
+				spdlog::warn("[EastStar WS] Failed to initialize curl handle.");
+				lastFailLog = failNow;
+			}
 		}
 		eastStarWsConnected = false;
 		if (eastStarWsStop.load())
@@ -769,17 +897,7 @@ void EastStarWebsocketLoop()
 		const auto sleepUntil = std::chrono::steady_clock::now() + std::chrono::seconds(waitSec) +
 			std::chrono::milliseconds(EastStarRandomJitterMs(1000));
 		while (!eastStarWsStop.load() && std::chrono::steady_clock::now() < sleepUntil)
-		{
-			const auto nowPoint = std::chrono::steady_clock::now();
-			if (nowPoint - lastHealthy >= 60s &&
-				(lastFallbackBeat == std::chrono::steady_clock::time_point{} || nowPoint - lastFallbackBeat >= 60s))
-			{
-				lastFallbackBeat = nowPoint;
-				const std::string emptyJson = "{}";
-				EastStarRequest(base + "/server/heartbeat", "POST", boot, {}, nullptr, 2500L, &emptyJson);
-			}
 			std::this_thread::sleep_for(200ms);
-		}
 	}
 
 	eastStarWsConnected = false;
@@ -801,8 +919,8 @@ void StartEastStarWebsocket(const std::string& base, const std::string& boot, co
 		}
 	}
 	eastStarWsStop = true;
-	if (eastStarWsThread.joinable())
-		eastStarWsThread.join();
+	if (eastStarWsThread.thread.joinable())
+		eastStarWsThread.thread.join();
 	{
 		std::lock_guard<std::mutex> lock(eastStarWsMutex);
 		eastStarWsBase = base;
@@ -811,10 +929,11 @@ void StartEastStarWebsocket(const std::string& base, const std::string& boot, co
 	}
 	eastStarWsStop = false;
 	eastStarWsConnected = false;
+	eastStarWsLastAckSec = 0;
 	eastStarWsRunning = true;
 	try
 	{
-		eastStarWsThread = std::thread(EastStarWebsocketLoop);
+		eastStarWsThread.thread = std::thread(EastStarWebsocketLoop);
 	}
 	catch (const std::system_error& error)
 	{
@@ -826,10 +945,12 @@ void StartEastStarWebsocket(const std::string& base, const std::string& boot, co
 void StopEastStarWebsocket()
 {
 	eastStarWsStop = true;
-	if (eastStarWsThread.joinable())
-		eastStarWsThread.join();
+	if (eastStarWsThread.thread.joinable())
+		eastStarWsThread.thread.join();
 	eastStarWsConnected = false;
 	eastStarWsRunning = false;
+	eastStarWsLastAckSec = 0;
+	eastStarWsFallbackLogged = false;
 	{
 		std::lock_guard<std::mutex> lock(eastStarWsMutex);
 		eastStarWsBase.clear();
@@ -855,8 +976,19 @@ void ServiceEastStarWebsocket(const std::string& base, const std::string& boot)
 	}
 	if (!eastStarWsRunning.load() && *g_pMasterServerManager->m_sOwnServerId && IsHex(boot, 32))
 		StartEastStarWebsocket(base, boot, presence);
-	if (!eastStarWsRunning.load())
+
+	const int64_t lastAckSec = eastStarWsLastAckSec.load();
+	const int64_t nowSec = EastStarSteadyNowSec();
+	if (lastAckSec == 0 || nowSec - lastAckSec >= 75)
+	{
+		if (!eastStarWsFallbackLogged.exchange(true))
+			spdlog::warn("[EastStar WS] Falling back to HTTP heartbeat.");
 		ServiceEastStarHeartbeat(base, boot);
+	}
+	else
+	{
+		eastStarWsFallbackLogged = false;
+	}
 
 	std::deque<std::string> kicks;
 	{
@@ -1249,6 +1381,88 @@ ON_DLL_LOAD_CLIENT_RELIESON("client.dll", EastStarReportCommand, ClientSquirrel,
 	RegisterConCommand("\xEF\xBC\x81" "switch", SwitchCommand, "Switch teams in the current EastStar match.", FCVAR_CLIENTDLL);
 	RegisterConCommand("!", SpacedBangCommand, "Run an EastStar chat command.", FCVAR_CLIENTDLL, CompleteReportPlayer);
 	RegisterConCommand("\xEF\xBC\x81", SpacedBangCommand, "Run an EastStar chat command.", FCVAR_CLIENTDLL, CompleteReportPlayer);
+}
+
+namespace
+{
+std::future<EastStarResponse> eastStarMatchupRequest;
+std::mutex eastStarMatchupCacheMutex;
+std::string eastStarMatchupCacheJson;
+}
+
+ADD_SQFUNC("bool", NSEastStarRequestMatchupConfig, "", "", ScriptContext::SERVER)
+{
+	NOTE_UNUSED(sqvm);
+	if (eastStarMatchupRequest.valid() && eastStarMatchupRequest.wait_for(0ms) == std::future_status::ready)
+		eastStarMatchupRequest = {};
+	const bool allowed = IsDedicatedServer() && EastStarEnabled() &&
+		(!g_pVanillaCompatibility || !g_pVanillaCompatibility->GetVanillaCompatibility()) &&
+		!eastStarMatchupRequest.valid();
+	if (!allowed)
+	{
+		g_pSquirrel[context]->pushbool(sqvm, false);
+		return SQRESULT_NOTNULL;
+	}
+	try
+	{
+		eastStarMatchupRequest = std::async(std::launch::async, [] {
+			return EastStarRequest("https://ttdm-review.pages.dev/api/config/matchup", "GET", {}, {}, nullptr, 4000L);
+		});
+	}
+	catch (const std::system_error&) {}
+	g_pSquirrel[context]->pushbool(sqvm, eastStarMatchupRequest.valid());
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("string", NSEastStarPollMatchupConfig, "", "", ScriptContext::SERVER)
+{
+	std::string result;
+	if (!eastStarMatchupRequest.valid())
+		result = "error";
+	else if (eastStarMatchupRequest.wait_for(0ms) == std::future_status::ready)
+	{
+		result = "error";
+		try
+		{
+			const auto response = eastStarMatchupRequest.get();
+			if (response.status == 200 && !response.body.empty() && response.body.size() <= static_cast<size_t>(65536))
+			{
+				rapidjson_document doc;
+				doc.Parse(response.body.data(), response.body.size());
+				if (!doc.HasParseError() && doc.IsObject())
+					result = "ok:" + response.body;
+			}
+		}
+		catch (const std::exception&) {}
+	}
+	g_pSquirrel[context]->pushstring(sqvm, result.c_str());
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("string", NSEastStarGetCachedMatchupConfig, "", "", ScriptContext::SERVER)
+{
+	std::string cached;
+	{
+		std::lock_guard<std::mutex> lock(eastStarMatchupCacheMutex);
+		cached = eastStarMatchupCacheJson;
+	}
+	g_pSquirrel[context]->pushstring(sqvm, cached.c_str());
+	return SQRESULT_NOTNULL;
+}
+
+ADD_SQFUNC("void", NSEastStarSetCachedMatchupConfig, "string json, bool logUpdated", "", ScriptContext::SERVER)
+{
+	const char* rawJson = g_pSquirrel[context]->getstring(sqvm, 1);
+	const std::string_view json(rawJson ? rawJson : "");
+	const bool logUpdated = g_pSquirrel[context]->getbool(sqvm, 2);
+	if (json.size() <= static_cast<size_t>(65536))
+	{
+		std::lock_guard<std::mutex> lock(eastStarMatchupCacheMutex);
+		eastStarMatchupCacheJson.assign(json);
+	}
+	if (logUpdated && IsDedicatedServer())
+		spdlog::info("\xE5\xB9\xB3\xE8\xA1\xA1\xE5\x8F\x82\xE6\x95\xB0\xE5\xB7\xB2\xE6\x9B\xB4\xE6\x96\xB0");
+	return SQRESULT_NULL;
 }
 
 ADD_SQFUNC("string", NSEastStarTtdmMatchId, "", "", ScriptContext::SERVER)

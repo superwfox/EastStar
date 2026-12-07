@@ -207,13 +207,26 @@ test('ServerStatusHub manages hibernation sockets, state validation, replacement
   }));
   assert.equal(hub.getSnapshot()[idA].playerCount, 9);
 
-  // Same serverId reconnect closes old socket and replaces it.
+  // Same serverId reconnect closes old socket, marks replaced: true, and replaces it.
   const res2 = await connect(idA, bootA2, 10, 'mp_eden', 'lts');
   assert.equal(res2.status, 101);
   assert.deepEqual(wsA1.closed, { code: 1000, reason: 'replaced' });
+  assert.equal(wsA1.deserializeAttachment().replaced, true);
   const [wsA2] = ctx.getWebSockets(idA);
   assert.notEqual(wsA2, wsA1);
   assert.equal(hub.getSnapshot()[idA].bootId, bootA2);
+
+  // Even while a closing socket remains visible in getWebSockets(), replaced: true excludes it from snapshots and kicks.
+  const staleClosing = wsA1;
+  staleClosing.closed = null;
+  staleClosing.serializeAttachment({ ...staleClosing.deserializeAttachment(), updatedAt: Math.floor((initialTime + 60000) / 1000) });
+  assert.equal(hub.getSnapshot()[idA].bootId, bootA2);
+  assert.equal(hub.broadcastKick('1000123455'), 1);
+  await hub.webSocketMessage(staleClosing, JSON.stringify({
+    type: 'state', playerCount: 15, maxPlayers: 16, map: 'mp_glitch', playlist: 'ttdm'
+  }));
+  assert.equal(hub.getSnapshot()[idA].bootId, bootA2);
+  staleClosing.closed = { code: 1000, reason: 'replaced' };
 
   // Oversized frame closes the offending socket.
   await connect(idB, bootB);
@@ -222,10 +235,31 @@ test('ServerStatusHub manages hibernation sockets, state validation, replacement
   assert.deepEqual(wsB.closed, { code: 1008, reason: 'invalid_frame' });
   assert.equal(hub.getSnapshot()[idB], undefined);
 
+  // disconnectServer filters by serverId and optional bootId, marks replaced: true, and excludes from getSnapshot().
+  const bootB2 = '6'.repeat(32);
+  await connect(idB, bootB2, 14, 'mp_box', 'ctf');
+  const [wsB2] = ctx.getWebSockets(idB);
+  assert.equal(hub.disconnectServer('invalid-id'), 0);
+  assert.equal(hub.disconnectServer(idB, 'bad-boot'), 0);
+  assert.equal(hub.disconnectServer(idB, bootB), 0);
+  assert.equal(wsB2.closed, null);
+  assert.equal(hub.disconnectServer(idB, bootB2), 1);
+  assert.deepEqual(wsB2.closed, { code: 1000, reason: 'replaced' });
+  assert.equal(wsB2.deserializeAttachment().replaced, true);
+  assert.equal(hub.getSnapshot()[idB], undefined);
+
+  // disconnectServer without bootId closes any active socket for that serverId.
+  await connect(idB, bootB2, 14, 'mp_box', 'ctf');
+  const [wsB3] = ctx.getWebSockets(idB);
+  assert.equal(hub.disconnectServer(idB), 1);
+  assert.deepEqual(wsB3.closed, { code: 1000, reason: 'replaced' });
+  assert.equal(wsB3.deserializeAttachment().replaced, true);
+  assert.equal(hub.getSnapshot()[idB], undefined);
+
   // Kick broadcasts to all connected active sockets and ignores invalid UIDs.
   assert.equal(hub.broadcastKick('not-a-uid'), 0);
   assert.equal(hub.broadcastKick('1000123456'), 1);
-  assert.deepEqual(wsA2.sent, ['{"type":"kick","uid":"1000123456"}']);
+  assert.deepEqual(wsA2.sent, ['{"type":"kick","uid":"1000123455"}', '{"type":"kick","uid":"1000123456"}']);
 
   // Close & error safely clean up.
   await hub.webSocketClose(wsA2, 1005, '');
@@ -257,7 +291,9 @@ test('WS auth gate, live snapshot merge, UDP veto precedence, edge cache isolati
   let snapshot = {};
   const hubFetches = [];
   const kickedUids = [];
+  const disconnectedServers = [];
   let failKick = false;
+  let failDisconnect = false;
 
   const hubStub = {
     async fetch(request) {
@@ -273,6 +309,11 @@ test('WS auth gate, live snapshot merge, UDP veto precedence, edge cache isolati
     },
     async getSnapshot() {
       return structuredClone(snapshot);
+    },
+    async disconnectServer(serverId, bootId) {
+      disconnectedServers.push({ serverId, bootId });
+      if (failDisconnect) throw new Error('DO unavailable');
+      return 1;
     },
     async broadcastKick(targetUid) {
       kickedUids.push(targetUid);
@@ -466,11 +507,25 @@ test('WS auth gate, live snapshot merge, UDP veto precedence, edge cache isolati
     id: uid, playerToken, server: idA, stage: 'check'
   }), { method: 'POST' })).status, 404);
 
-  // Stopped server run rejects /server/ws with 403 without touching DO.
+  // Stopped server run rejects /server/ws with 403 without touching DO, and asynchronously disconnects residual WS.
   const fetchesBeforeStop = hubFetches.length;
   assert.equal((await req('/server/remove_server', { method: 'DELETE', headers: authA })).status, 200);
+  await Promise.all(waits.splice(0));
+  assert.deepEqual(disconnectedServers, [{ serverId: idA, bootId: bootA }]);
   assert.equal((await req('/server/ws', { headers: { ...authA, Upgrade: 'websocket' } })).status, 403);
   assert.equal(hubFetches.length, fetchesBeforeStop);
+
+  // DO failure during remove_server never fails the DELETE response.
+  failDisconnect = true;
+  const authB = { Authorization: 'Bearer ' + key, 'X-EastStar-Server': idB, 'X-EastStar-Boot': bootB };
+  t.mock.method(console, 'error', () => {});
+  assert.equal((await req('/server/remove_server', { method: 'DELETE', headers: authB })).status, 200);
+  await Promise.all(waits.splice(0));
+  assert.deepEqual(disconnectedServers, [
+    { serverId: idA, bootId: bootA },
+    { serverId: idB, bootId: bootB }
+  ]);
+  failDisconnect = false;
 
   // 6. Reviewer player ban asynchronously triggers broadcastKick(uid), and DO failure never breaks the ban.
   const banHeaders = {
