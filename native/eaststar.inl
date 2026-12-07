@@ -1323,12 +1323,20 @@ void SwitchCommand(const CCommand&)
 		spdlog::info("Use !switch in an active EastStar match.");
 }
 
+void SkipCommand(const CCommand&)
+{
+	if (g_pSquirrel[ScriptContext::CLIENT]->Call("EastStarMapPool_VoteSkipSend") == SQRESULT_ERROR)
+		spdlog::info("Use !skip in an active EastStar match.");
+}
+
 void SpacedBangCommand(const CCommand& args)
 {
 	if (args.ArgC() > 1 && !_stricmp(args.Arg(1), "report"))
 		SubmitReportCommand(args, 2);
 	else if (args.ArgC() > 1 && !_stricmp(args.Arg(1), "switch"))
 		SwitchCommand(args);
+	else if (args.ArgC() > 1 && !_stricmp(args.Arg(1), "skip"))
+		SkipCommand(args);
 }
 
 int CompleteReportPlayer(const char* partial, char commands[COMMAND_COMPLETION_MAXITEMS][COMMAND_COMPLETION_ITEM_LENGTH])
@@ -1371,6 +1379,29 @@ ADD_SQFUNC("void", NSEastStarReportCandidate, "string name", "", ScriptContext::
 	return SQRESULT_NULL;
 }
 
+void EastStarMapPoolSkipCommand(const CCommand&)
+{
+	if (!g_pSquirrel[ScriptContext::SERVER]
+		|| g_pSquirrel[ScriptContext::SERVER]->Call("EastStarMapPool_SkipCommand") == SQRESULT_ERROR)
+	{
+		spdlog::warn("[EastStar] Server Squirrel VM is not ready yet.");
+	}
+}
+
+void EastStarMapPoolApplyCommand(const CCommand&)
+{
+	if (g_pSquirrel[ScriptContext::SERVER])
+		g_pSquirrel[ScriptContext::SERVER]->Call("EastStarMapPool_ApplyCommand");
+}
+
+ON_DLL_LOAD_RELIESON("engine.dll", EastStarServerMapPoolCommands, ConVar, (CModule module))
+{
+	RegisterConCommand("eaststar_skip", EastStarMapPoolSkipCommand,
+		"Immediately skip to the next map in the EastStar map pool.", FCVAR_NONE);
+	RegisterConCommand("eaststar_map_pool_apply", EastStarMapPoolApplyCommand,
+		"Apply EastStar map pool and mode settings immediately.", FCVAR_NONE);
+}
+
 ON_DLL_LOAD_CLIENT_RELIESON("client.dll", EastStarReportCommand, ClientSquirrel, (CModule module))
 {
 	RegisterConCommand("!report", ReportCommand, "Report a player in the current EastStar match.",
@@ -1378,6 +1409,8 @@ ON_DLL_LOAD_CLIENT_RELIESON("client.dll", EastStarReportCommand, ClientSquirrel,
 	RegisterConCommand("\xEF\xBC\x81" "report", ReportCommand, "Report a player in the current EastStar match.",
 		FCVAR_CLIENTDLL, CompleteReportPlayer);
 	RegisterConCommand("!switch", SwitchCommand, "Switch teams in the current EastStar match.", FCVAR_CLIENTDLL);
+	RegisterConCommand("!skip", SkipCommand, "Vote to skip the current map in the active EastStar match.", FCVAR_CLIENTDLL);
+	RegisterConCommand("\xEF\xBC\x81" "skip", SkipCommand, "Vote to skip the current map in the active EastStar match.", FCVAR_CLIENTDLL);
 	RegisterConCommand("\xEF\xBC\x81" "switch", SwitchCommand, "Switch teams in the current EastStar match.", FCVAR_CLIENTDLL);
 	RegisterConCommand("!", SpacedBangCommand, "Run an EastStar chat command.", FCVAR_CLIENTDLL, CompleteReportPlayer);
 	RegisterConCommand("\xEF\xBC\x81", SpacedBangCommand, "Run an EastStar chat command.", FCVAR_CLIENTDLL, CompleteReportPlayer);

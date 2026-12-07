@@ -197,12 +197,28 @@ void PrintTuiCommands()
 	WriteTuiRecord("commands\t" + names);
 }
 
+int CountDedicatedHumanPlayers()
+{
+	if (!g_pClientArray || !g_pGlobals)
+		return 0;
+	int count = 0;
+	for (int i = 0; i < g_pGlobals->m_nMaxClients; i++)
+	{
+		const auto& client = g_pClientArray[i];
+		if (!client.m_bFakePlayer && client.m_Signon >= eSignonState::CONNECTED)
+			count++;
+	}
+	return count;
+}
+
 void UpdateDedicatedTui(double now)
 {
 	static double lastSample = 0;
 	static uint32_t lastTick = 0;
 	static uint64_t lastBytes = 0;
 	static std::string lastMap;
+	static std::string lastRoomMap;
+	static int lastHumanCount = -1;
 	struct TickSample { double time; uint32_t ticks; };
 	static std::deque<TickSample> samples;
 	const auto* presence = g_pServerPresence->GetActivePresence();
@@ -215,6 +231,8 @@ void UpdateDedicatedTui(double now)
 		{
 			WriteTuiRecord("idle");
 			lastSample = 0;
+			lastRoomMap.clear();
+			lastHumanCount = -1;
 			samples.clear();
 		}
 		return;
@@ -235,7 +253,18 @@ void UpdateDedicatedTui(double now)
 		PrintTuiCommands();
 		WriteTuiRecord(fmt::format("password_state\t{}\t{}", ResolveTuiPassword(presence->m_Password).empty() ? 0 : 1,
 			*presence->m_Password ? 1 : 0));
+		const int humanCount = CountDedicatedHumanPlayers();
+		lastRoomMap = presence->m_MapName;
+		lastHumanCount = humanCount;
+		WriteTuiRecord(fmt::format("room\t{}\t{}", lastRoomMap, lastHumanCount));
 		return;
+	}
+	const int humanCount = CountDedicatedHumanPlayers();
+	if (lastRoomMap != presence->m_MapName || humanCount != lastHumanCount)
+	{
+		lastRoomMap = presence->m_MapName;
+		lastHumanCount = humanCount;
+		WriteTuiRecord(fmt::format("room\t{}\t{}", lastRoomMap, lastHumanCount));
 	}
 	const double elapsed = now - lastSample;
 	if (elapsed < 2.0)

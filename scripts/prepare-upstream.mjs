@@ -63,7 +63,7 @@ for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.pat
   'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch',
   'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch',
   'northstar-match-setup.patch', 'northstar-menu-auth-retry.patch', 'northstar-websocket.patch',
-  'northstar-version.patch']) {
+  'northstar-version.patch', 'northstar-map-pool.patch']) {
   // Upstream includes CRLF files whose patch context must retain the carriage returns.
   git(target, '-c', 'core.whitespace=cr-at-eol', 'apply', join(root, 'native', filename));
 }
@@ -84,6 +84,7 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar_afk.nut'), join(serverScripts, 'eaststar_afk.nut'));
   copyFileSync(join(root, 'native', 'eaststar_titan_limit.nut'), join(serverScripts, 'eaststar_titan_limit.nut'));
   copyFileSync(join(root, 'native', 'eaststar_warmup_bench.nut'), join(serverScripts, 'eaststar_warmup_bench.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_map_pool.nut'), join(serverScripts, 'eaststar_map_pool.nut'));
   const serverManifest = join(target, 'mods', 'Northstar.CustomServers', 'mod.json');
   const serverMod = JSON.parse(readFileSync(serverManifest, 'utf8'));
   serverMod.ConVars.push(
@@ -92,9 +93,14 @@ if (verify) {
     { Name: 'ns_eaststar_afk', DefaultValue: '1' },
     { Name: 'ns_eaststar_titan_limit', DefaultValue: '1' },
     { Name: 'ns_eaststar_warmup_bench', DefaultValue: '1' },
-    { Name: 'ns_eaststar_spawn_protection', DefaultValue: '1' }
+    { Name: 'ns_eaststar_spawn_protection', DefaultValue: '1' },
+    { Name: 'ns_eaststar_mode', DefaultValue: '' },
+    { Name: 'ns_eaststar_map_pool', DefaultValue: '' },
+    { Name: 'ns_eaststar_map_pool_enabled', DefaultValue: '0' },
+    { Name: 'ns_eaststar_vote_skip', DefaultValue: '1' },
+    { Name: 'ns_eaststar_map_mod_active', DefaultValue: '0' }
   );
-  serverMod.Scripts.push({ Path: 'eaststar_ttdm_metrics.nut', RunOn: 'SERVER && MP && !LOBBY', ServerCallback: { After: 'EastStarMetrics_Init' } }, {
+  serverMod.Scripts.push({ Path: 'eaststar_map_pool.nut', RunOn: '( CLIENT || SERVER ) && MP', ServerCallback: { After: 'EastStarMapPool_Init' } }, { Path: 'eaststar_ttdm_metrics.nut', RunOn: 'SERVER && MP && !LOBBY', ServerCallback: { After: 'EastStarMetrics_Init' } }, {
     Path: 'eaststar_team_balance.nut',
     RunOn: 'SERVER && MP && !LOBBY',
     ServerCallback: { After: 'EastStarBalance_Init' }

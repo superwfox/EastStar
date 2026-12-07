@@ -1,0 +1,36 @@
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/sh_mp_utility.gnut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/sh_mp_utility.gnut
+@@ -7,3 +7,4 @@ struct
+ 	table<string, table<string, int> > mapModeScoreLimits
+ 	bool functionref( entity ) eastStarWarmupSpectatorCallback = null
++	bool functionref() eastStarMatchOverCallback = null
+ } file
+@@ -135,6 +136,16 @@ struct
+ 	bool function EastStarWarmup_IsWaiting( entity player )
+ 	{
+ 		return file.eastStarWarmupSpectatorCallback != null && file.eastStarWarmupSpectatorCallback( player )
+ 	}
++
++	void function EastStarMapPool_SetMatchOverCallback( bool functionref() callback )
++	{
++		file.eastStarMatchOverCallback = callback
++	}
++
++	bool function EastStarMapPool_RunMatchOverCallback()
++	{
++		return file.eastStarMatchOverCallback != null && file.eastStarMatchOverCallback()
++	}
+ #endif
+ 
+ bool function IsPrivateMatchSpectator( entity player )
+--- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_changemap.nut
++++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_changemap.nut
+@@ -11,5 +11,8 @@ void function CodeCallback_MatchIsOver()
+ 		AddCreditsForXPGained()
+ 		PopulatePostgameData()
+ 	#endif
++
++	if ( EastStarMapPool_RunMatchOverCallback() )
++		return
+ 
+ 	if ( ShouldReturnToLobby() )
