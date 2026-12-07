@@ -358,7 +358,7 @@ public sealed class EastStarDedicatedTui
                     && Send(stdin, Protocol + "restart_arm"))
                 {
                     restartPending = true;
-                    AddLine(String.Format("最近 60 秒平均 TPS 为 {0:0.###}，达到重启阈值 {1:0.###}。等待本局结算。", tps, targetTps * 0.9));
+                    AddLine(String.Format("最近 5 秒平均 TPS 为 {0:0.###}，达到重启阈值 {1:0.###}。等待本局结算。", tps, targetTps * 0.9));
                 }
                 UpdateStatus();
             }

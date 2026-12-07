@@ -4,8 +4,6 @@ global function EastStarMetrics_ComputeStrengths
 global function EastStarMetrics_ComputeBalanceScores
 global function EastStarMetrics_GetBreakdown
 global function EastStarMetrics_GetEffectiveDeaths
-global struct EastStarMetricsStrength
-global struct EastStarMetricsBalanceScore
 
 const int EASTSTAR_TITAN_TYPE_COUNT = 9
 

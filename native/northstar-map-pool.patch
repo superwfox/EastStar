@@ -34,3 +34,16 @@
 +		return
  
  	if ( ShouldReturnToLobby() )
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -468,7 +468,8 @@ static void h_CBaseClient__ActivatePlayer(CBaseClient* self)
+ 	if (self->m_iPersistenceReady >= ePersistenceReady::READY && !g_pServerAuthentication->RemovePlayerAuthData(self))
+ 	{
+ 		g_pServerAuthentication->m_bForceResetLocalPlayerPersistence = false;
+ 		g_pServerAuthentication->WritePersistentData(self);
+-		g_pServerPresence->SetPlayerCount((int)g_pServerAuthentication->m_PlayerAuthenticationData.size());
+ 	}
++
++	g_pServerPresence->SetPlayerCount((int)g_pServerAuthentication->m_PlayerAuthenticationData.size());
+ 
+ 	o_pCBaseClient__ActivatePlayer(self);

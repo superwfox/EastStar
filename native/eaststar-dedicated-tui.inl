@@ -15,7 +15,7 @@ namespace
 {
 constexpr std::string_view chatPrefix = "\xEF\xBC\x9A";
 constexpr std::string_view tuiControl = "\x1e" "EASTSTAR-TUI\t";
-constexpr double averageSeconds = 60;
+constexpr double averageSeconds = 5;
 std::mutex tuiInputMutex;
 std::deque<std::string> tuiInput;
 std::atomic<uint64_t> tuiBytesSent = 0;
@@ -273,7 +273,8 @@ void UpdateDedicatedTui(double now)
 	const auto* interval = g_pCVar->FindVar("base_tickinterval_mp");
 	const double tickInterval = interval ? interval->GetFloat() : 0;
 	std::string average = "-";
-	if (presence->m_iPlayerCount > 0)
+	const int statusPlayerCount = presence->m_iPlayerCount > humanCount ? presence->m_iPlayerCount : humanCount;
+	if (statusPlayerCount > 0)
 	{
 		samples.push_back({ now, tick });
 		const double windowStart = now - averageSeconds;
@@ -294,7 +295,7 @@ void UpdateDedicatedTui(double now)
 	}
 	WriteTuiRecord(fmt::format("status\t{}\t{}\t{}\t{}\t{:.6f}\t{:.3f}",
 		mode && *mode->GetString() ? mode->GetString() : presence->m_PlaylistName,
-		presence->m_iPlayerCount, presence->m_iMaxPlayers, average, tickInterval > 0 ? 1.0 / tickInterval : 0.0,
+		statusPlayerCount, presence->m_iMaxPlayers, average, tickInterval > 0 ? 1.0 / tickInterval : 0.0,
 		(bytes - lastBytes) * 8.0 / elapsed / 1000000.0));
 	lastSample = now;
 	lastTick = tick;
