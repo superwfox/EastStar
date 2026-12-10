@@ -433,10 +433,16 @@ export function createMaster(registry, starterData) {
         }
         if (path === '/server/connect' && request.method === 'POST') {
           const reason = field(params.get('reject') ?? '', 128);
+          const time = now();
           const result = await query(db, `UPDATE joins SET state = ?, reject_reason = ? WHERE ${match}
             AND expires > ? AND state IN ('pending', 'preparing') AND (state = 'preparing' OR ? <> '')`,
-          reason ? 'rejected' : 'ready', reason, ...scope, now(), reason).run();
-          if (!result.meta.changes) fail(409, 'CONNECTION_REJECTED', 'Join ticket expired or already processed');
+          reason ? 'rejected' : 'ready', reason, ...scope, time, reason).run();
+          if (!result.meta.changes) {
+            // The first ready response may be lost even after the update commits.
+            const alreadyReady = !reason && await query(db, `SELECT 1 FROM joins WHERE ${match}
+              AND ((state = 'ready' AND expires > ?) OR state = 'active')`, ...scope, time).first();
+            if (!alreadyReady) fail(409, 'CONNECTION_REJECTED', 'Join ticket expired or already processed');
+          }
           return json({ success: true });
         }
         if (path === '/server/activate' && request.method === 'POST') {

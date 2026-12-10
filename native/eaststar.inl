@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -81,6 +82,7 @@ struct EastStarHeaders
 struct EastStarResponse
 {
 	long status = 0;
+	CURLcode curlCode = CURLE_OK;
 	std::string body;
 };
 
@@ -89,10 +91,16 @@ EastStarResponse EastStarRequest(const std::string& url, const char* method, con
 {
 	EastStarResponse response;
 	if (!url.starts_with("https://"))
+	{
+		response.curlCode = CURLE_UNSUPPORTED_PROTOCOL;
 		return response;
+	}
 	CURL* curl = curl_easy_init();
 	if (!curl)
+	{
+		response.curlCode = CURLE_FAILED_INIT;
 		return response;
+	}
 	EastStarHeaders headers;
 	curl_mime* mime = nullptr;
 	ScopeGuard cleanup([&]
@@ -101,7 +109,10 @@ EastStarResponse EastStarRequest(const std::string& url, const char* method, con
 		if (mime) curl_mime_free(mime);
 	});
 	if (!boot.empty() && !headers.Server(curl, boot))
+	{
+		response.curlCode = CURLE_BAD_FUNCTION_ARGUMENT;
 		return response;
+	}
 	if (!playerToken.empty())
 	{
 		headers.Add("Authorization: Bearer " + playerToken);
@@ -126,15 +137,57 @@ EastStarResponse EastStarRequest(const std::string& url, const char* method, con
 		mime = curl_mime_init(curl);
 		curl_mimepart* part = curl_mime_addpart(mime);
 		if (!part)
-			return {};
+		{
+			response.curlCode = CURLE_OUT_OF_MEMORY;
+			return response;
+		}
 		curl_mime_name(part, "pdata");
 		curl_mime_filename(part, "file.pdata");
 		curl_mime_type(part, "application/octet-stream");
 		curl_mime_data(part, pdata->data(), pdata->size());
 		curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
 	}
-	if (curl_easy_perform(curl) == CURLE_OK)
-		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
+	response.curlCode = curl_easy_perform(curl);
+	if (response.curlCode == CURLE_OK)
+		response.curlCode = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
+	return response;
+}
+
+using EastStarJoinClock = std::chrono::steady_clock;
+constexpr auto EastStarServerPreparationBudget = 12s;
+constexpr long EastStarReadyTimeoutMs = 4000L;
+
+long EastStarTimeoutBefore(EastStarJoinClock::time_point deadline, long maximumMs)
+{
+	const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - EastStarJoinClock::now());
+	return remaining > 0ms ? static_cast<long>(std::min(remaining, std::chrono::milliseconds(maximumMs)).count()) : 0L;
+}
+
+std::string EastStarJoinHttpResult(const EastStarResponse& response)
+{
+	if (response.status == 0)
+		return fmt::format("HTTP 0 (curl={}: {})", static_cast<int>(response.curlCode), curl_easy_strerror(response.curlCode));
+	return fmt::format("HTTP {}", response.status);
+}
+
+EastStarResponse EastStarRequestJoinStage(const std::string& url, const char* method, const std::string& boot,
+	long maximumMs, EastStarJoinClock::time_point deadline)
+{
+	constexpr int maxAttempts = 3;
+	constexpr auto retryDelay = 350ms;
+	EastStarResponse response {.curlCode = CURLE_OPERATION_TIMEDOUT};
+	for (int attempt = 1; attempt <= maxAttempts; ++attempt)
+	{
+		const long timeoutMs = EastStarTimeoutBefore(deadline, maximumMs);
+		if (!timeoutMs)
+			break;
+		response = EastStarRequest(url, method, boot, {}, nullptr, timeoutMs);
+		const bool retryable = response.status == 0 || response.status == 429 || response.status >= 500;
+		if (!retryable || attempt == maxAttempts || EastStarJoinClock::now() + retryDelay >= deadline)
+			break;
+		spdlog::debug("[EastStar join] {} attempt {} failed, retrying: {}", method, attempt, EastStarJoinHttpResult(response));
+		std::this_thread::sleep_for(retryDelay);
+	}
 	return response;
 }
 
@@ -241,16 +294,37 @@ bool AwaitEastStarPreparation(const std::string& base, const std::string& uid, c
 		!notice.HasMember("payload") || !notice["payload"].IsString() || !IsHex(info.authToken, 31))
 		return false;
 	const std::string url = fmt::format("{}/client/join_status?id={}&ticket={}", base, uid, info.authToken);
-	const auto deadline = std::chrono::steady_clock::now() + 8s;
-	for (int attempt = 0; std::chrono::steady_clock::now() < deadline; ++attempt)
+	const std::string_view signature = notice["signature"].GetString();
+	const std::string_view payload = notice["payload"].GetString();
+	const auto deadline = EastStarJoinClock::now() + 15s;
+	if (!SendEastStarPreparation(info, signature, payload))
 	{
-		if (attempt < 3 && !SendEastStarPreparation(info, notice["signature"].GetString(), notice["payload"].GetString()))
+		failure = "Could not send an EastStar join request to the game server.";
+		return false;
+	}
+
+	// Resend on schedule even if a join_status HTTP request is still waiting.
+	std::condition_variable_any resendWake;
+	std::mutex resendMutex;
+	std::jthread resend([&](std::stop_token stop)
+	{
+		std::unique_lock lock(resendMutex);
+		for (auto next = EastStarJoinClock::now() + 2s; next < deadline; next += 2s)
 		{
-			failure = "Could not send an EastStar join request to the game server.";
-			return false;
+			resendWake.wait_until(lock, stop, next, [] { return false; });
+			if (stop.stop_requested() || EastStarJoinClock::now() >= deadline)
+				return;
+			SendEastStarPreparation(info, signature, payload);
 		}
-		std::this_thread::sleep_for(500ms);
-		const auto response = EastStarRequest(url, "POST", {}, playerToken);
+	});
+
+	for (auto nextPoll = EastStarJoinClock::now() + 500ms; nextPoll < deadline; nextPoll = EastStarJoinClock::now() + 500ms)
+	{
+		std::this_thread::sleep_until(nextPoll);
+		const long timeoutMs = EastStarTimeoutBefore(deadline, 4000L);
+		if (!timeoutMs)
+			break;
+		const auto response = EastStarRequest(url, "POST", {}, playerToken, nullptr, timeoutMs);
 		if (response.status != 200)
 			continue;
 		rapidjson_document body;

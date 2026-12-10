@@ -317,8 +317,15 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await req(`/server/connect?token=${token}`, { headers: serverHeaders(B, bootB) })).status, 409);
   const data = new Uint8Array(await req(`/server/connect?token=${token}`, { headers: serverHeaders(A, bootA) }).then(r => r.arrayBuffer()));
   assert.equal(data.length, 56306);
-  assert.equal((await req(`/server/connect?token=${token}&reject=`, { method: 'POST', headers: serverHeaders(A, bootA) })).status, 200);
+  const confirmReady = (id = A, boot = bootA) => req(`/server/connect?token=${token}&reject=`, {
+    method: 'POST', headers: serverHeaders(id, boot)
+  });
+  assert.equal((await confirmReady()).status, 200);
+  assert.equal((await confirmReady()).status, 200);
+  assert.equal((await confirmReady(B, bootB)).status, 409);
   assert.equal((await req(`/server/activate?token=${token}`, { method: 'POST', headers: serverHeaders(A, bootA) })).status, 200);
+  assert.equal((await confirmReady()).status, 200);
+  assert.equal(db.sqlite.prepare('SELECT state FROM joins WHERE ticket = ?').get(token).state, 'active');
   assert.equal((await join(B)).status, 409);
 
   const updated = data.slice();
@@ -333,6 +340,7 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await save(2, updated)).status, 200);
   assert.equal((await save(2, data)).status, 409);
   assert.equal((await save(1, data)).status, 409);
+  assert.equal((await confirmReady()).status, 409);
   const other = (await join(B).then(r => r.json())).authToken;
   const loaded = new Uint8Array(await req(`/server/connect?token=${other}`, { headers: serverHeaders(B, bootB) }).then(r => r.arrayBuffer()));
   assert.deepEqual(loaded, updated);

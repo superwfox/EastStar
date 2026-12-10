@@ -1,0 +1,72 @@
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+index 354b92d..b8aa765 100644
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -1165,38 +1165,54 @@ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
+ 				std::erase_if(eastStarJoinsInFlight, [time](const auto& entry) { return entry.second <= time; });
+ 				if (eastStarJoinsInFlight.size() >= 32 || !eastStarJoinsInFlight.emplace(token, expires).second)
+ 					return;
+ 			}
++			ScopeGuard releaseJoin([&]
++			{
++				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
++				eastStarJoinsInFlight.erase(token);
++			});
++			const auto budget = std::min(EastStarServerPreparationBudget, std::chrono::seconds(expires - time));
++			const auto deadline = EastStarJoinClock::now() + budget;
+ 
+ 			const auto uid = obj["uid"].GetUint64();
+ 			const std::string username = obj.HasMember("username") && obj["username"].IsString() ? obj["username"].GetString() : "";
+ 			const std::string base = Cvar_ns_masterserver_hostname->GetString();
+ 			const std::string boot = EastStarBoot();
+ 			const std::string url = fmt::format("{}/server/connect?token={}", base, token);
+ 			if (!g_pBanSystem->IsUIDAllowed(uid))
+ 			{
+-				EastStarRequest(url + "&reject=Banned", "POST", boot);
++				const auto rejected = EastStarRequestJoinStage(url + "&reject=Banned", "POST", boot, EastStarReadyTimeoutMs, deadline);
++				if (rejected.status == 200)
++					releaseJoin.Dismiss();
++				else
++					spdlog::warn("[EastStar join] Could not report the rejection: {}", EastStarJoinHttpResult(rejected));
+ 				return;
+ 			}
+ 
+-			const auto stored = EastStarRequest(url, "GET", boot);
+-			if (stored.status != 200 || stored.body.empty() || stored.body.size() > PERSISTENCE_MAX_SIZE)
++			// Leave time to confirm readiness even when fetching the persistence data needs retries.
++			const auto readyReserve = std::min(4s, budget / 3);
++			auto stored = EastStarRequestJoinStage(url, "GET", boot, 4500L, deadline - readyReserve);
++			if (stored.status != 200)
+ 			{
+-				spdlog::warn("[EastStar join] Could not load the player data needed for the join: HTTP {}", stored.status);
+-				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
+-				eastStarJoinsInFlight.erase(token);
++				spdlog::warn("[EastStar join] Could not load the player data needed for the join: {}", EastStarJoinHttpResult(stored));
+ 				return;
+ 			}
+-			g_pServerAuthentication->AddRemotePlayer(token, uid, username, stored.body, expires, ReadEastStarTitle(obj));
+-			const auto prepared = EastStarRequest(url + "&reject=", "POST", boot);
++			if (stored.body.empty() || stored.body.size() > PERSISTENCE_MAX_SIZE)
++			{
++				spdlog::warn("[EastStar join] The master server returned invalid player data ({} bytes)", stored.body.size());
++				return;
++			}
++
++			g_pServerAuthentication->AddRemotePlayer(token, uid, username, std::move(stored.body), expires, ReadEastStarTitle(obj));
++			const auto prepared = EastStarRequestJoinStage(url + "&reject=", "POST", boot, EastStarReadyTimeoutMs, deadline);
+ 			if (prepared.status != 200)
+ 			{
+-				spdlog::warn("[EastStar join] Pages rejected join preparation: HTTP {}", prepared.status);
+-				std::lock_guard<std::mutex> lock(eastStarJoinMutex);
+-				eastStarJoinsInFlight.erase(token);
++				spdlog::warn("[EastStar join] Could not confirm join preparation with the master server: {}", EastStarJoinHttpResult(prepared));
++				return;
+ 			}
+-			else
+-				spdlog::info("[EastStar join] Join ticket prepared");
++			releaseJoin.Dismiss();
++			spdlog::info("[EastStar join] Join ticket prepared");
+ 			return;
+ 		}
+ 
+ 		if (!m_handledServerConnections.contains(token))
