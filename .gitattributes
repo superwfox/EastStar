@@ -14,4 +14,4 @@ native/northstar-menu-auth-retry.patch -text whitespace=-space-before-tab,-blank
 native/northstar-websocket.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-version.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-map-pool.patch -text whitespace=-space-before-tab,-blank-at-eol
-native/northstar-join-retry.patch -text whitespace=-space-before-tab,-blank-at-eol
+native/northstar-join-retry.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol

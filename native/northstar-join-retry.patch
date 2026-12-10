@@ -1,5 +1,5 @@
 diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
-index 354b92d..b8aa765 100644
+index 0875e4e..4648a2c 100644
 --- a/launcher/primedev/masterserver/masterserver.cpp
 +++ b/launcher/primedev/masterserver/masterserver.cpp
 @@ -1165,38 +1165,54 @@ void MasterServerManager::ProcessConnectionlessPacketSigreq1(std::string data)
