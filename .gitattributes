@@ -15,3 +15,4 @@ native/northstar-websocket.patch -text whitespace=-space-before-tab,-blank-at-eo
 native/northstar-version.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-map-pool.patch -text whitespace=-space-before-tab,-blank-at-eol
 native/northstar-join-retry.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol
+native/northstar-commendations.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol

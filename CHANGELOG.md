@@ -4,7 +4,12 @@ All notable changes to EastStar will be documented in this file.
 
 ## [Unreleased] - 2026-11-28
 
+### Added
+- EastStar 专用服赛后可用滚轮或方向键选人，按 F 点赞，也可在聊天中输入 `!like 玩家名`。每名玩家每局限赞一次，双方默认需在线满 60 秒，可通过 `ns_eaststar_commend_min_seconds` 调整。
+- 大厅收件箱显示战地嘉奖和待领数量。每封嘉奖可领取 200 点，邮件领取与存档余额在主服中一起保存。
+
 ### Changed
+- 控制台的 `Lucida Console` 使用 Noto Sans TC 字库，补齐中文字符。
 - 举报用法和处理反馈改为聊天消息。`report` 和 `switch` 同时支持半角 `!` 与全角 `！` 前缀。
 - EastStar 多人大厅「開始遊戲」沿用原商店的金色标题。
 - `EastStar Client.exe` 优先启动同目录的 `Titanfall2.exe` 并加载 EastStar 配置，兼容保留游戏根目录中的 Northstar CN。LTS 保留 `NorthstarLauncher.exe` 供专用服使用。

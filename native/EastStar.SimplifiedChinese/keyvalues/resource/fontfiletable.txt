@@ -1,4 +1,5 @@
 FontFileTable
 {
 	"NotoSansSC-Bold"	"resource/NotoSansTC-Regular.vfont"
+	"lucida console"	"resource/NotoSansTC-Regular.vfont"
 }

@@ -50,7 +50,7 @@ if (workerName || databaseId) {
 }
 
 const catalog = validateRegistry(await readRegistry());
-const modules = ['registry', 'runtime', 'request-limits', 'web-auth', 'registry-notifications', 'match-services', 'anticheat', 'server-probes', 'server-hub', 'website', 'master'];
+const modules = ['registry', 'runtime', 'request-limits', 'web-auth', 'registry-notifications', 'match-services', 'anticheat', 'commendations', 'server-probes', 'server-hub', 'website', 'master'];
 const starterPdata = Buffer.from((await read('src/upstream/default-pdata.base64')).trim(), 'base64');
 if (starterPdata.length !== 56306 || starterPdata.readUInt32LE(0) !== 231) throw new Error('Unexpected upstream starter pdata');
 // Version 231 stores credits as the fifth 32-bit field in the persistence schema.

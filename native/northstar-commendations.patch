@@ -1,0 +1,122 @@
+diff --git a/launcher/primedev/server/auth/serverauthentication.h b/launcher/primedev/server/auth/serverauthentication.h
+--- a/launcher/primedev/server/auth/serverauthentication.h
++++ b/launcher/primedev/server/auth/serverauthentication.h
+@@ -16,6 +16,7 @@ struct RemoteAuthData
+ 	// pdata
+ 	char* pdata;
+ 	size_t pdataSize;
++	int eastStarCommendationCredits = 0;
+ 	time_t expires = 0;
+ 	bool consumed = false;
+ };
+@@ -25,6 +26,7 @@ struct PlayerAuthenticationData
+ 	bool usingLocalPdata;
+ 	size_t pdataSize;
+ 	bool needPersistenceWriteOnLeave = true;
++	int eastStarCommendationCredits = 0;
+ 	std::string eastStarSession;
+ 	uint64_t eastStarSaveSequence = 0;
+ 	uint64_t eastStarLastSavedHash = 0;
+diff --git a/launcher/primedev/server/auth/serverauthentication.cpp b/launcher/primedev/server/auth/serverauthentication.cpp
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -90,6 +90,7 @@ void ServerAuthenticationManager::AddPlayer(CBaseClient* pPlayer, const char* pT
+ 	if (remoteAuthData != m_RemoteAuthenticationData.end())
+ 	{
+ 		additionalData.pdataSize = remoteAuthData->second.pdataSize;
++		additionalData.eastStarCommendationCredits = remoteAuthData->second.eastStarCommendationCredits;
+ 		if (EastStarGameServer() && remoteAuthData->second.expires)
+ 		{
+ 			remoteAuthData->second.consumed = true;
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -800,6 +800,9 @@ void MasterServerManager::RequestOwnServerAuth(const char* uid, const char* play
+ 				if (eastStar)
+ 					strcpy_s(newAuthData.title, sizeof(newAuthData.title), ReadEastStarTitle(authInfoJson));
+ 
++				if (authInfoJson.HasMember("commendationCredits") && authInfoJson["commendationCredits"].IsInt())
++					newAuthData.eastStarCommendationCredits = std::max(0, authInfoJson["commendationCredits"].GetInt());
++
+ 				newAuthData.pdataSize = authInfoJson["persistentData"].GetArray().Size();
+ 				auto pdata = std::make_unique<char[]>(newAuthData.pdataSize);
+ 				newAuthData.pdata = pdata.get();
+@@ -1161,7 +1164,6 @@ bool MasterServerManager::SyncEastStarLocalPersistence(bool flush)
+ 	if (!base.starts_with("https://"))
+ 		return false;
+ 	const std::string uid = g_pLocalPlayerUserID;
+-	const std::string identity = base + "/" + uid;
+ 	for (const auto& [pPlayer, player] : g_pServerAuthentication->m_PlayerAuthenticationData)
+ 	{
+ 		if (!pPlayer || pPlayer->m_bFakePlayer || pPlayer->m_iPersistenceReady != ePersistenceReady::READY_REMOTE ||
+@@ -1169,6 +1171,8 @@ bool MasterServerManager::SyncEastStarLocalPersistence(bool flush)
+ 			strcmp(pPlayer->m_UID, uid.c_str()) != 0 || !player.pdataSize || player.pdataSize > PERSISTENCE_MAX_SIZE)
+ 			continue;
+ 
++		const int commendationCredits = player.eastStarCommendationCredits;
++		const std::string identity = fmt::format("{}/{}/{}", base, uid, commendationCredits);
+ 		const std::string_view pdata(reinterpret_cast<const char*>(pPlayer->m_PersistenceBuffer), player.pdataSize);
+ 		if (identity == savedIdentity && pdata == savedData)
+ 			return true;
+@@ -1178,11 +1182,11 @@ bool MasterServerManager::SyncEastStarLocalPersistence(bool flush)
+ 		m_bSavingPersistentData = true;
+ 		try
+ 		{
+-			upload = std::async(std::launch::async, [base, uid, token = std::string(m_sOwnClientAuthToken)]() -> long
++			upload = std::async(std::launch::async, [base, uid, commendationCredits, token = std::string(m_sOwnClientAuthToken)]() -> long
+ 			{
+ 				try
+ 				{
+-					return EastStarRequest(fmt::format("{}/client/write_persistence?id={}", base, uid),
++					return EastStarRequest(fmt::format("{}/client/write_persistence?id={}&commendationCredits={}", base, uid, commendationCredits),
+ 						"POST", {}, token, &uploadedData, 5000L).status;
+ 				}
+ 				catch (const std::exception&)
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
+@@ -962,6 +962,7 @@ void function InitMenus()
+ 	AddMenu( "MyNetworks", $"resource/ui/menus/communities_mine.menu", InitMyNetworksMenu )
+ 	AddMenu( "InboxFrontMenu", $"resource/ui/menus/inbox_front.menu", InitInboxFrontMenu )
+ 	AddMenu( "Inbox", $"resource/ui/menus/inbox.menu", InitInboxMenu )
++	AddEastStarInboxMenu()
+ 	AddMenu( "BrowseCommunities", $"resource/ui/menus/communities_browse.menu" )
+ 	AddMenu( "CommunityEditMenu", $"resource/ui/menus/community_edit.menu" )
+ 	AddMenu( "CommunityAdminSendMessage", $"resource/ui/menus/community_sendMessage.menu" )
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+@@ -142,12 +142,14 @@ void function Lobby_UpdateInboxButtons()
+ 	if ( GetUIPlayer() == null || !IsPersistenceAvailable() )
+ 		return
+ 
+-	bool hasNewMail = ( Inbox_HasUnreadMessages() && Inbox_GetTotalMessageCount() > 0 ) || PlayerRandomUnlock_GetTotal( GetUIPlayer() ) > 0
++	int eastStarUnread = EastStarInbox_Unclaimed()
++	bool hasNewMail = eastStarUnread > 0 || ( Inbox_HasUnreadMessages() && Inbox_GetTotalMessageCount() > 0 ) ||
++		PlayerRandomUnlock_GetTotal( GetUIPlayer() ) > 0
+ 	if ( hasNewMail )
+ 	{
+ 		int messageCount = Inbox_GetTotalMessageCount()
+ 		int lootCount = PlayerRandomUnlock_GetTotal( GetUIPlayer() )
+-		int totalCount = messageCount + lootCount
++		int totalCount = messageCount + lootCount + eastStarUnread
+ 
+ 		string countString
+ 		if ( totalCount >= MAX_MAIL_COUNT )
+@@ -376,7 +378,7 @@ void function SetupComboButtonTest( var menu )
+ 	var networksInbox = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_INBOX" )
+ 	file.inboxButton = networksInbox
+ 	file.lobbyButtons.append( networksInbox )
+-	Hud_AddEventHandler( networksInbox, UIE_CLICK, OnInboxButton_Activate )
++	Hud_AddEventHandler( networksInbox, UIE_CLICK, EastStarInbox_Open )
+ 	if ( !eastStarLobby )
+ 	{
+ 		var switchButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#COMMUNITY_SWITCHCOMMUNITY" )
+@@ -620,6 +622,7 @@ void function Lobby_RefreshButtons()
+ void function OnLobbyMenu_Open()
+ {
+ 	Assert( IsConnected() )
++	EastStarInbox_LobbyOpened()
+ 
+ 	// code will start loading DLC info from first party unless already done
+ 	InitDLCStore()

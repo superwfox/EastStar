@@ -384,6 +384,107 @@ test('registration, real join states and cross-server save fencing', async t => 
   assert.equal((await setPassword('stale boot')).status, 409);
 });
 
+
+test('match commendations, per-player inbox and atomic credit claims', async t => {
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const A = '1'.repeat(32);
+  const boot = 'b'.repeat(32);
+  const key = '9'.repeat(64);
+  const registry = validateRegistry([{ id: A, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]);
+  const fixture = readFileSync(new URL('../src/upstream/default-pdata.base64', import.meta.url), 'utf8');
+  const bytes = Buffer.from(fixture, 'base64');
+  const handle = createMaster(registry, fixture);
+  const env = { DB: db, SERVER_KEYS: JSON.stringify({ [A]: key }) };
+  const req = (route, options) => handle(new Request('https://eaststar.example' + route, options), env);
+  const players = ['101', '102', '103', '104'];
+  const token = 'a'.repeat(32);
+  const expires = now() + 600;
+  const hashed = await hash(token);
+  const receiver = players[2];
+  const serverHeaders = { Authorization: 'Bearer ' + key, 'X-EastStar-Server': A, 'X-EastStar-Boot': boot };
+  const clientHeaders = { Authorization: 'Bearer ' + token };
+  const post = (path, headers, body) => req(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  db.sqlite.prepare("INSERT INTO server_runs (server_id, boot_id, address, port, generation, name, description, map, playlist, max_players, password_hash, mods, started_at, stopped_at) VALUES (?, ?, '1.1.1.1', 37015, 1, 'Trial', '', 'mp_angel_city', 'tdm', 12, '', '[]', ?, NULL)")
+    .run(A, boot, now());
+  for (const uid of players) {
+    db.sqlite.prepare('INSERT INTO players VALUES (?, ?, ?, ?)').run(uid, 'Pilot ' + uid, hashed, expires);
+    if (uid !== '104') db.sqlite.prepare("INSERT INTO joins (ticket, uid, server_id, boot_id, state, expires) VALUES (?, ?, ?, ?, 'active', 0)")
+      .run(uid, uid, A, boot);
+  }
+  const submit = (from, to, match = 'match-one', headers = serverHeaders) => post('/server/commend', headers, {
+    match_id: match, map_name: 'mp_angel_city', from_uid: from, from_name: '铁驭 ' + from, to_uid: to, credits: 999
+  });
+  const inbox = (id = receiver, headers = clientHeaders) => req('/client/inbox?id=' + id, { headers });
+  const claim = (id, uid = receiver) => post('/client/inbox/claim?id=' + uid, clientHeaders, { mail_id: id });
+  const error = async response => [response.status, (await response.json()).error.enum];
+
+  assert.equal((await inbox(receiver, {})).status, 401);
+  assert.equal((await submit('101', receiver, 'match-one', {})).status, 403);
+  assert.equal((await submit('101', '101')).status, 400);
+  assert.equal((await submit('101', receiver, '')).status, 400);
+  assert.deepEqual(await error(await submit('101', '104')), [409, 'INVALID_COMMENDATION_SESSION']);
+  assert.equal((await submit('101', receiver)).status, 200);
+  assert.deepEqual(await error(await submit('101', '102')), [409, 'ALREADY_COMMENDED']);
+  assert.equal((await submit('102', receiver)).status, 200);
+  assert.equal((await submit('101', receiver, 'match-two')).status, 200);
+
+  const initial = await inbox().then(r => r.json());
+  assert.equal(initial.messages.length, 3);
+  assert.equal(initial.unclaimed_count, 3);
+  assert.equal(new Set(initial.messages.map(mail => mail.id)).size, 3);
+  assert.ok(initial.messages.every(mail => mail.credits === 200 && !mail.claimed && mail.map_name === 'mp_angel_city'));
+  assert.ok(initial.messages.some(mail => mail.from_name === '铁驭 102'));
+  assert.deepEqual((await inbox('101').then(r => r.json())).messages, []);
+  const [first, second] = initial.messages;
+  assert.deepEqual(await error(await claim(first.id, '104')), [409, 'ALREADY_CLAIMED']);
+  assert.deepEqual(await error(await claim(first.id)), [409, 'SAVE_PENDING']);
+  assert.equal(db.sqlite.prepare('SELECT claimed_at FROM player_commendations WHERE id = ?').get(first.id).claimed_at, null);
+
+  db.sqlite.prepare("UPDATE joins SET state = 'closed', last_seq = 1, expires = ? WHERE uid = ?").run(expires, receiver);
+  const concurrent = await Promise.all([claim(first.id), claim(first.id)]);
+  assert.deepEqual(concurrent.map(result => result.status).sort(), [200, 409]);
+  assert.deepEqual(await concurrent.find(result => result.ok).json(), { ok: true, credits: 200, commendation_credits: 200 });
+  assert.deepEqual(await error(concurrent.find(result => !result.ok)), [409, 'ALREADY_CLAIMED']);
+
+  const save = (data, revision = '') => {
+    const form = new FormData();
+    form.set('pdata', new Blob([data]), 'pdata.bin');
+    return req('/client/write_persistence?id=' + receiver + revision, { method: 'POST', headers: clientHeaders, body: form });
+  };
+  assert.deepEqual(await error(await save(bytes)), [409, 'STALE_COMMENDATION_BALANCE']);
+  const saved = db.sqlite.prepare('SELECT data, commendation_credits FROM saves WHERE uid = ?');
+  const firstSave = Buffer.from(saved.get(receiver).data);
+  assert.equal(firstSave.readInt32LE(16), bytes.readInt32LE(16) + 200);
+  assert.equal(firstSave.readInt32LE(180), bytes.readInt32LE(180) + 200);
+
+  firstSave[firstSave.length - 1] ^= 1;
+  assert.equal((await save(firstSave, '&commendationCredits=200')).status, 200);
+  db.sqlite.exec("CREATE TEMP TRIGGER fail_reward_save BEFORE UPDATE OF commendation_credits ON saves BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  assert.equal((await claim(second.id)).status, 503);
+  assert.equal(db.sqlite.prepare('SELECT claimed_at FROM player_commendations WHERE id = ?').get(second.id).claimed_at, null);
+  assert.equal(saved.get(receiver).commendation_credits, 200);
+  db.sqlite.exec('DROP TRIGGER fail_reward_save');
+  assert.equal((await claim(second.id)).status, 200);
+  const final = saved.get(receiver);
+  assert.equal(final.commendation_credits, 400);
+  assert.equal(Buffer.from(final.data).readInt32LE(16), bytes.readInt32LE(16) + 400);
+  assert.equal(final.data.at(-1), firstSave.at(-1));
+  const last = await inbox().then(r => r.json());
+  assert.equal(last.unclaimed_count, 1);
+  assert.equal(last.messages.filter(mail => mail.claimed).length, 2);
+  assert.equal(last.commendation_credits, 400);
+  const insert = db.sqlite.prepare('INSERT INTO player_commendations (id, match_id, map_name, from_uid, from_name, to_uid, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (let i = 0; i < 30; i++) insert.run((i + 1).toString(16).padStart(32, '0'), 'later-' + i, 'mp_angel_city', '101', 'Pilot', receiver, expires + i);
+  const recent = await inbox().then(r => r.json());
+  assert.equal(recent.messages.length, 30);
+  assert.equal(recent.unclaimed_count, 31);
+  assert.equal(recent.next_before, recent.messages.at(-1).id);
+  const older = await req('/client/inbox?id=' + receiver + '&before=' + recent.next_before, { headers: clientHeaders }).then(r => r.json());
+  assert.deepEqual(older.messages, last.messages);
+  assert.equal(older.next_before, '');
+});
+
 test('registry rejects duplicate endpoints and private IPv4 addresses', () => {
   const entry = { id: 'a'.repeat(32), owner: 'owner', host: 'games.example.org', port: 37015 };
   assert.throws(() => validateRegistry([entry, { ...entry, id: 'b'.repeat(32) }]));

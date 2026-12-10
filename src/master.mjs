@@ -5,6 +5,7 @@ import {
   createWebsite, displayServerDescription, displayServerName, registeredServer, registeredServerKey, serverNameMaxBytes, serverUploadsMatchData
 } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
+import { canWriteLocalSave, claimCommendation, readCommendationInbox, submitCommendation } from './commendations.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
 import { confirmServerProbe, handleProbeRunner, heartbeatOnline, isServerRunOnline, liveServerState, readServerHubSnapshot, recordServerHeartbeat, serverHubStub, serverProbeVerdict } from './server-probes.mjs';
 
@@ -257,14 +258,17 @@ export function createMaster(registry, starterData) {
     await clientAuth(db, uid, bearerToken(request));
     const data = await readPersistence(request);
     const time = now();
-    const guard = `NOT EXISTS (SELECT 1 FROM joins WHERE uid = ? AND (state = 'active' OR
-      (state IN ('pending', 'preparing', 'ready') AND expires > ?)) AND EXISTS
-      (SELECT 1 FROM server_runs WHERE server_id = joins.server_id AND boot_id = joins.boot_id AND stopped_at IS NULL))`;
-    const result = await query(db,
-      `INSERT INTO saves (uid, data, saved_at) SELECT ?, ?, ? WHERE ${guard}
+    const credits = params.get('commendationCredits') ?? '0';
+    if (!/^\d{1,10}$/.test(credits) || Number(credits) > 0x7fffffff) fail(400, 'BAD_REQUEST', 'Invalid reward revision');
+    const [availability, result] = await db.batch([
+      query(db, `SELECT ${canWriteLocalSave} AS ready`, uid, time),
+      query(db, `INSERT INTO saves (uid, data, saved_at) SELECT ?, ?, ? WHERE ${canWriteLocalSave}
+        AND COALESCE((SELECT commendation_credits FROM saves WHERE uid = ?), 0) = ?
         ON CONFLICT (uid) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at`,
-      uid, data, time, uid, time).run();
-    if (!result.meta.changes) fail(409, 'SAVE_PENDING', 'Finish leaving the game server before saving local lobby progress');
+        uid, data, time, uid, time, uid, Number(credits))
+    ]);
+    if (!availability.results[0].ready) fail(409, 'SAVE_PENDING', 'Finish leaving the game server before saving local lobby progress');
+    if (!result.meta.changes) fail(409, 'STALE_COMMENDATION_BALANCE', 'Reload the latest commendation rewards before saving');
     return json({ success: true });
   }
 
@@ -327,8 +331,9 @@ export function createMaster(registry, starterData) {
       if (path === '/client/auth_with_self' && request.method === 'POST') {
         const uid = uidOf(params.get('id'));
         const player = await clientAuth(db, uid, params.get('playerToken'));
-        const row = await query(db, 'SELECT data FROM saves WHERE uid = ?', uid).first();
-        return json({ success: true, id: uid, authToken: randomHex(31), title: player.title, persistentData: Array.from(row?.data ?? starter) });
+        const row = await query(db, 'SELECT data, commendation_credits FROM saves WHERE uid = ?', uid).first();
+        return json({ success: true, id: uid, authToken: randomHex(31), title: player.title,
+          commendationCredits: row?.commendation_credits ?? 0, persistentData: Array.from(row?.data ?? starter) });
       }
       if (path === '/client/title' && ['GET', 'POST'].includes(request.method)) {
         const uid = uidOf(params.get('id'));
@@ -354,6 +359,13 @@ export function createMaster(registry, starterData) {
         const join = await query(db, 'SELECT state, expires, reject_reason FROM joins WHERE ticket = ? AND uid = ?', params.get('ticket'), uid).first();
         if (!join || (join.state !== 'active' && join.expires <= now())) fail(404, 'CONNECTION_REJECTED', 'Join ticket expired');
         return json({ success: true, state: join.state, reason: join.reject_reason });
+      }
+      if ((path === '/client/inbox' && request.method === 'GET') ||
+          (path === '/client/inbox/claim' && request.method === 'POST')) {
+        const uid = uidOf(params.get('id'));
+        await clientAuth(db, uid, bearerToken(request));
+        if (request.method === 'GET') return await readCommendationInbox(db, uid, params.get('before'));
+        return await claimCommendation(request, db, uid, starter);
       }
       if (path === '/client/write_persistence' && request.method === 'POST') return await saveLocal(request, db, params);
 
@@ -416,6 +428,7 @@ export function createMaster(registry, starterData) {
         if (path === '/server/status-probe/confirm' && request.method === 'POST') {
           return await confirmServerProbe(db, server, params.get('challenge'));
         }
+        if (path === '/server/commend' && request.method === 'POST') return await submitCommendation(request, db, server, uidOf);
         if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
         if (path === '/server/anticheat/ban' && request.method === 'POST') return await enforceAimDetection(request, db, server, uidOf);
         if (path === '/accounts/write_persistence' && request.method === 'POST') return await save(request, db, params, server);

@@ -1,0 +1,229 @@
+#base "eaststar_welcome_fonts.res"
+
+"resource/ui/menus/eaststar_inbox.menu"
+{
+	menu
+	{
+		ControlName Frame
+		xpos 0
+		ypos 0
+		wide f0
+		tall f0
+		visible 1
+		enabled 1
+		infocus_bgcolor_override "0 0 0 0"
+		outoffocus_bgcolor_override "0 0 0 0"
+
+		Vignette
+		{
+			ControlName ImagePanel
+			InheritProperties MenuVignette
+		}
+		MenuHeader
+		{
+			ControlName Label
+			InheritProperties MenuTitle
+			labelText "收件箱"
+		}
+		TopBar
+		{
+			ControlName ImagePanel
+			InheritProperties MenuTopBar
+		}
+
+		Mail0
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 157
+			wide 410
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		Mail1
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 222
+			wide 410
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		Mail2
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 287
+			wide 410
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		Mail3
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 352
+			wide 410
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		Mail4
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 417
+			wide 410
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		Mail5
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 482
+			wide 410
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		Subject
+		{
+			ControlName Label
+			xpos 595
+			ypos 157
+			wide 850
+			tall 58
+			font Default_28
+			textAlignment northwest
+
+			visible 1
+		}
+		Sender
+		{
+			ControlName Label
+			xpos 595
+			ypos 228
+			wide 850
+			tall 40
+			font Default_28
+			textAlignment northwest
+
+			visible 1
+		}
+		Date
+		{
+			ControlName Label
+			xpos 595
+			ypos 271
+			wide 850
+			tall 40
+			font Default_28
+			textAlignment northwest
+
+			visible 1
+		}
+		Body
+		{
+			ControlName Label
+			xpos 595
+			ypos 338
+			wide 870
+			tall 215
+			font Default_28
+			textAlignment northwest
+			wrap 1
+			visible 1
+		}
+		Status
+		{
+			ControlName Label
+			xpos 595
+			ypos 618
+			wide 850
+			tall 60
+			font Default_28
+			textAlignment northwest
+
+			visible 1
+		}
+		PageText
+		{
+			ControlName Label
+			xpos 273
+			ypos 561
+			wide 90
+			tall 40
+			font Default_28
+			textAlignment northwest
+
+			visible 1
+		}
+
+		PreviousPage
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 553
+			wide 130
+			labelText "上一页"
+			autoNavigate 1
+			visible 1
+		}
+		NextPage
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 376
+			ypos 553
+			wide 154
+			labelText "下一页"
+			autoNavigate 1
+			visible 1
+		}
+		Claim
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 595
+			ypos 563
+			wide 300
+			labelText "领取 200 点数"
+			autoNavigate 1
+			visible 1
+		}
+		StockInbox
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 622
+			wide 410
+			labelText "打开原版收件箱"
+			autoNavigate 1
+			visible 1
+		}
+		FooterButtons
+		{
+			ControlName CNestedPanel
+			InheritProperties FooterButtons
+		}
+	}
+}
