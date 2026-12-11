@@ -7,6 +7,7 @@ All notable changes to EastStar will be documented in this file.
 ### Added
 - EastStar专用服在赛前预备、撤离和赛后结算开放点赞。离开这些阶段后有 3 秒缓冲。玩家可在记分板用滚轮或方向键选人并按 F 点赞，也可在聊天中输入 `!like 玩家名`。每名玩家每局限赞一次。
 - 大厅收件箱显示战地嘉奖和待领数量。每封嘉奖可领取 200 点，邮件领取与存档余额在主服中一起保存。
+- 记分板保留原版操作提示，并在同排显示繁体点赞键位。已赞玩家名前加上 [+] 标记，嘉奖领取前可撤回并恢复本局点赞名额。
 
 ### Changed
 - 控制台的 `Lucida Console` 使用 Noto Sans TC 字库，补齐中文字符。

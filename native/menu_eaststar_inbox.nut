@@ -400,6 +400,8 @@ void function EastStarInbox_ClaimAsync( string id )
 		Hud_SetUTF8Text( file.status, "上局存档同步中，请稍后再试" )
 	else if ( response == "already_claimed" )
 		Hud_SetUTF8Text( file.status, "该嘉奖已领取。" )
+	else if ( response == "revoked" )
+		Hud_SetUTF8Text( file.status, "這封嘉獎已撤回。" )
 	else
 		Hud_SetUTF8Text( file.status, "暂时无法确认领取结果，正在刷新收件箱。" )
 	file.refreshNow = true

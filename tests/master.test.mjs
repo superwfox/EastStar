@@ -412,8 +412,11 @@ test('match commendations, per-player inbox and atomic credit claims', async t =
     if (uid !== '104') db.sqlite.prepare("INSERT INTO joins (ticket, uid, server_id, boot_id, state, expires) VALUES (?, ?, ?, ?, 'active', 0)")
       .run(uid, uid, A, boot);
   }
-  const submit = (from, to, match = 'match-one', headers = serverHeaders) => post('/server/commend', headers, {
-    match_id: match, map_name: 'mp_angel_city', from_uid: from, from_name: '铁驭 ' + from, to_uid: to, credits: 999
+  const submit = (from, to, match = 'match-one', headers = serverHeaders, id) => post('/server/commend', headers, {
+    match_id: match, map_name: 'mp_angel_city', from_uid: from, from_name: '铁驭 ' + from, to_uid: to, credits: 999, id
+  });
+  const revoke = (id, match, from, to, headers = serverHeaders) => req('/server/commend', {
+    method: 'DELETE', headers, body: JSON.stringify({ id, match_id: match, from_uid: from, to_uid: to })
   });
   const inbox = (id = receiver, headers = clientHeaders) => req('/client/inbox?id=' + id, { headers });
   const claim = (id, uid = receiver) => post('/client/inbox/claim?id=' + uid, clientHeaders, { mail_id: id });
@@ -483,6 +486,38 @@ test('match commendations, per-player inbox and atomic credit claims', async t =
   const older = await req('/client/inbox?id=' + receiver + '&before=' + recent.next_before, { headers: clientHeaders }).then(r => r.json());
   assert.deepEqual(older.messages, last.messages);
   assert.equal(older.next_before, '');
+
+  const claimed = db.sqlite.prepare('SELECT match_id, from_uid FROM player_commendations WHERE id = ?').get(first.id);
+  assert.deepEqual(await error(await revoke(first.id, claimed.match_id, claimed.from_uid, receiver)), [409, 'ALREADY_CLAIMED']);
+  assert.equal(saved.get(receiver).commendation_credits, 400);
+
+  const cancelledId = 'f'.repeat(32);
+  const replacementId = 'e'.repeat(32);
+  const match = 'revoke-test';
+  const accepted = await submit('101', receiver, match, serverHeaders, cancelledId);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { ok: true, id: cancelledId, can_revoke: true });
+  assert.equal((await revoke(cancelledId, match, '101', receiver, {})).status, 403);
+  assert.equal((await revoke(cancelledId, match, '102', receiver)).status, 404);
+  assert.equal((await revoke(cancelledId, match, '101', receiver)).status, 200);
+  assert.deepEqual(await error(await claim(cancelledId)), [409, 'COMMENDATION_REVOKED']);
+  assert.deepEqual(await error(await submit('101', receiver, match, serverHeaders, cancelledId)), [409, 'COMMENDATION_REVOKED']);
+  assert.equal((await submit('101', receiver, match, serverHeaders, replacementId)).status, 200);
+  assert.equal((await revoke(cancelledId, match, '101', receiver)).status, 200);
+  assert.equal(db.sqlite.prepare('SELECT id FROM player_commendations WHERE match_id = ?').get(match).id, replacementId);
+  const fromRevokedCursor = await req('/client/inbox?id=' + receiver + '&before=' + cancelledId, { headers: clientHeaders }).then(r => r.json());
+  assert.ok(fromRevokedCursor.messages.some(mail => mail.id === first.id));
+  assert.equal(fromRevokedCursor.unclaimed_count, 32);
+
+  const [withdrawal, award] = await Promise.all([revoke(replacementId, match, '101', receiver), claim(replacementId)]);
+  assert.equal(Number(withdrawal.ok) + Number(award.ok), 1);
+  if (withdrawal.ok) {
+    assert.deepEqual(await error(award), [409, 'COMMENDATION_REVOKED']);
+    assert.equal(saved.get(receiver).commendation_credits, 400);
+  } else {
+    assert.deepEqual(await error(withdrawal), [409, 'ALREADY_CLAIMED']);
+    assert.equal(saved.get(receiver).commendation_credits, 600);
+  }
 });
 
 test('registry rejects duplicate endpoints and private IPv4 addresses', () => {

@@ -1,6 +1,7 @@
 #if SERVER
 global function EastStarCommendServer_Init
 global function EastStarCommend_Result
+global function EastStarCommend_RevokeResult
 #endif
 
 #if CLIENT
@@ -17,6 +18,7 @@ struct
 	string match
 	table<string, string> pending
 	table<string, string> sent
+	table<string, string> mailIds
 } file
 #endif
 
@@ -26,10 +28,13 @@ struct
 	int observedState = -1
 	float graceEndsAt = -1.0
 	bool available = false
+	bool requestedAvailability = false
+	bool hintLookupFailed = false
 	bool watching = false
 	bool keysRegistered = false
 	bool liked = false
-	entity likedTarget
+	bool canRevoke = false
+	int likedTargetHandle = -1
 } file
 #endif
 
@@ -70,6 +75,7 @@ void function EastStarCommendServer_Init()
 	for ( int state = 0; state < eGameState._count_; state++ )
 		AddCallback_GameStateEnter( state, EastStarCommend_ServerPhaseChanged )
 	AddClientCommandCallback( "eaststar_commend", EastStarCommend_Command )
+	AddClientCommandCallback( "eaststar_commend_ready", EastStarCommend_Ready )
 	AddCallback_OnReceivedSayTextMessage( EastStarCommend_Chat )
 	foreach ( entity player in GetPlayerArray() )
 		EastStarCommend_Connect( player )
@@ -102,6 +108,13 @@ void function EastStarCommend_NotifyAvailable( entity player )
 	}
 }
 
+bool function EastStarCommend_Ready( entity player, array<string> args )
+{
+	if ( args.len() == 0 && EastStarCommend_WindowOpen() )
+		EastStarCommend_NotifyAvailable( player )
+	return true
+}
+
 void function EastStarCommend_NotifyMarked( entity player, string targetUid )
 {
 	foreach ( entity target in GetPlayerArray() )
@@ -109,6 +122,8 @@ void function EastStarCommend_NotifyMarked( entity player, string targetUid )
 		if ( IsValid( target ) && target.GetUID() == targetUid )
 		{
 			ServerToClientStringCommand( player, format( "EastStarCommendMarked %d", target.GetEncodedEHandle() ) )
+			if ( player.GetUID() in file.mailIds )
+				ServerToClientStringCommand( player, "EastStarCommendCanRevoke" )
 			return
 		}
 	}
@@ -123,7 +138,12 @@ void function EastStarCommend_Message( entity player, string message )
 bool function EastStarCommend_Command( entity player, array<string> args )
 {
 	if ( IsValid( player ) && args.len() == 1 )
-		EastStarCommend_Submit( player, args[0], false )
+	{
+		if ( args[0] == "revoke" )
+			EastStarCommend_Revoke( player )
+		else
+			EastStarCommend_Submit( player, args[0], false )
+	}
 	return true
 }
 
@@ -204,7 +224,64 @@ void function EastStarCommend_Submit( entity player, string targetValue, bool by
 		EastStarCommend_Message( player, "点赞暂未提交，请稍后再试。" )
 }
 
-void function EastStarCommend_Result( string fromUid, string toUid, bool ok, string reason, string matchId )
+void function EastStarCommend_Revoke( entity player )
+{
+	if ( !EastStarCommend_WindowOpen() )
+	{
+		EastStarCommend_Message( player, "點讚時段已結束。" )
+		return
+	}
+	string from = player.GetUID()
+	if ( from in file.pending )
+	{
+		EastStarCommend_Message( player, "點讚操作正在處理。" )
+		return
+	}
+	if ( !(from in file.mailIds) || !(from in file.sent) )
+	{
+		EastStarCommend_Message( player, "目前沒有可以撤回的點讚。" )
+		return
+	}
+
+	string to = file.sent[ from ]
+	if ( NSEastStarRevokeCommend( file.match, from, to, file.mailIds[ from ] ) )
+		file.pending[ from ] <- to
+	else
+		EastStarCommend_Message( player, "暫時無法撤回，請稍後再試。" )
+}
+
+void function EastStarCommend_RevokeResult( string fromUid, string toUid, bool ok, string reason, string matchId )
+{
+	if ( matchId != file.match || !(fromUid in file.pending) || file.pending[ fromUid ] != toUid )
+		return
+	delete file.pending[ fromUid ]
+
+	if ( (ok || reason == "ALREADY_CLAIMED") && (fromUid in file.mailIds) )
+		delete file.mailIds[ fromUid ]
+	if ( ok && (fromUid in file.sent) )
+		delete file.sent[ fromUid ]
+
+	foreach ( entity player in GetPlayerArray() )
+	{
+		if ( !IsValid( player ) || player.GetUID() != fromUid )
+			continue
+		if ( ok )
+		{
+			EastStarCommend_Message( player, "已取消點讚。" )
+			ServerToClientStringCommand( player, "EastStarCommendRevoked" )
+		}
+		else if ( reason == "ALREADY_CLAIMED" )
+		{
+			EastStarCommend_Message( player, "對方已領取嘉獎，點讚無法撤回。" )
+			EastStarCommend_NotifyMarked( player, toUid )
+		}
+		else
+			EastStarCommend_Message( player, "暫時無法撤回，請稍後再試。" )
+		break
+	}
+}
+
+void function EastStarCommend_Result( string fromUid, string toUid, bool ok, string reason, string matchId, string mailId )
 {
 	if ( matchId != file.match || !(fromUid in file.pending) || file.pending[ fromUid ] != toUid )
 		return
@@ -212,6 +289,8 @@ void function EastStarCommend_Result( string fromUid, string toUid, bool ok, str
 
 	if ( ok || reason == "ALREADY_COMMENDED" )
 		file.sent[ fromUid ] <- ok ? toUid : ""
+	if ( ok && mailId != "" )
+		file.mailIds[ fromUid ] <- mailId
 
 	foreach ( entity player in GetPlayerArray() )
 	{
@@ -235,12 +314,12 @@ void function EastStarCommend_Result( string fromUid, string toUid, bool ok, str
 #endif
 
 #if CLIENT
-const string EASTSTAR_COMMEND_HINT = "[滚轮 / ↑↓] 选择铁驭  ·  [F] 点赞（本局 1 次）"
-
 void function EastStarCommendClient_Init()
 {
 	AddServerToClientStringCommandCallback( "EastStarCommendAvailable", EastStarCommend_Available )
 	AddServerToClientStringCommandCallback( "EastStarCommendMarked", EastStarCommend_Marked )
+	AddServerToClientStringCommandCallback( "EastStarCommendCanRevoke", EastStarCommend_CanRevoke )
+	AddServerToClientStringCommandCallback( "EastStarCommendRevoked", EastStarCommend_Revoked )
 	AddScoreboardShowCallback( EastStarCommend_ScoreboardOpened )
 	for ( int state = 0; state < eGameState._count_; state++ )
 		AddCallback_GameStateEnter( state, EastStarCommend_ClientPhaseChanged )
@@ -249,6 +328,8 @@ void function EastStarCommendClient_Init()
 void function EastStarCommend_ClientPhaseChanged()
 {
 	EastStarCommend_TrackPhase()
+	if ( EastStarCommend_IsOpenPhase( GetGameState() ) )
+		file.requestedAvailability = false
 	EastStarCommend_ScoreboardOpened()
 }
 
@@ -263,29 +344,53 @@ void function EastStarCommend_Available( array<string> args )
 
 void function EastStarCommend_Marked( array<string> args )
 {
-	if ( !file.available )
+	if ( !GetConVarBool( "ns_eaststar_enabled" ) || args.len() > 1 )
 		return
 
+	file.available = true
 	file.liked = true
+	file.canRevoke = false
+	file.likedTargetHandle = -1
 	if ( args.len() == 1 )
 	{
-		int handle
 		try
 		{
-			handle = args[0].tointeger()
+			file.likedTargetHandle = args[0].tointeger()
 		}
 		catch ( ignored )
 		{
 			return
 		}
-		if ( handle != 0 && handle != -1 )
-			file.likedTarget = GetEntityFromEncodedEHandle( handle )
+		SetScoreboardUpdateCallback( EastStarCommend_UpdateRow )
 	}
+}
+
+void function EastStarCommend_CanRevoke( array<string> args )
+{
+	if ( file.available && file.liked )
+		file.canRevoke = true
+}
+
+void function EastStarCommend_Revoked( array<string> args )
+{
+	if ( !file.available )
+		return
+	file.liked = false
+	file.canRevoke = false
+	file.likedTargetHandle = -1
+}
+
+bool function EastStarCommend_SelectedCanRevoke()
+{
+	if ( !file.canRevoke || file.likedTargetHandle == -1 || file.likedTargetHandle == 0 )
+		return false
+	entity target = GetEntityFromEncodedEHandle( file.likedTargetHandle )
+	return IsValid( target ) && NSEastStarScoreboardSelectedIndex() == target.GetEntIndex()
 }
 
 void function EastStarCommend_ScoreboardOpened()
 {
-	if ( file.watching || !file.available || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() )
+	if ( file.watching || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() || !GetConVarBool( "ns_eaststar_enabled" ) )
 		return
 	file.watching = true
 	thread EastStarCommend_WatchScoreboard()
@@ -293,50 +398,105 @@ void function EastStarCommend_ScoreboardOpened()
 
 bool function EastStarCommend_Focused()
 {
-	return EastStarCommend_WindowOpen() && clGlobal.showingScoreboard &&
+	return file.available && EastStarCommend_WindowOpen() && clGlobal.showingScoreboard &&
 		NSEastStarScoreboardSelectedIndex() > 0 && GetConVarBool( "ns_eaststar_enabled" )
 }
 
 void function EastStarCommend_WatchScoreboard()
 {
-	EndSignal( clGlobal.signalDummy, "OnHideScoreboard" )
-	OnThreadEnd( function() : ()
-	{
-		EastStarCommend_UnregisterKeys()
-		file.watching = false
-	} )
-
-	// The stock show callback runs before the scoreboard sets its default footer.
+	// The stock show callback runs before the scoreboard is displayed.
 	WaitFrame()
 	entity localPlayer = GetLocalClientPlayer()
 	if ( !IsValid( localPlayer ) || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() )
+	{
+		file.watching = false
+		return
+	}
+	EndSignal( clGlobal.signalDummy, "OnHideScoreboard" )
+
+	var hint = null
+	try
+	{
+		var scoreboard = HudElement( "Scoreboard" )
+		hint = HudElement( "EastStarScoreboardCommendHint", scoreboard )
+	}
+	catch ( error )
+	{
+		if ( !file.hintLookupFailed )
+		{
+			file.hintLookupFailed = true
+			printt( "[EastStar commend] Scoreboard hint lookup failed:", error )
+		}
+	}
+	if ( hint == null && !file.hintLookupFailed )
+	{
+		file.hintLookupFailed = true
+		printt( "[EastStar commend] Scoreboard hint is unavailable: EastStarScoreboardCommendHint" )
+	}
+	OnThreadEnd( function() : ( hint )
+	{
+		EastStarCommend_UnregisterKeys()
+		if ( hint != null )
+			Hud_SetVisible( hint, false )
+		file.watching = false
+	} )
+
+	while ( !file.available )
+	{
+		if ( !EastStarCommend_WindowOpen() || !IsValid( localPlayer ) )
+			return
+		// A server notification sent during connection can precede client VM initialization.
+		if ( !file.requestedAvailability )
+		{
+			file.requestedAvailability = true
+			localPlayer.ClientCommand( "eaststar_commend_ready" )
+		}
+		WaitFrame()
+	}
+	if ( !IsValid( localPlayer ) || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() )
 		return
 
-	SetScoreboardUpdateCallback( EastStarCommend_UpdateRow )
 	ScoreboardFocus( localPlayer )
 	WaitFrame()
 	if ( NSEastStarScoreboardSelectedIndex() == localPlayer.GetEntIndex() && GetPlayerArray().len() > 1 )
 		ScoreboardSelectNextPlayer( localPlayer )
 
+	string shownText = ""
 	while ( EastStarCommend_WindowOpen() && clGlobal.showingScoreboard )
 	{
-		if ( EastStarCommend_Focused() )
+		bool focused = IsValid( localPlayer ) && EastStarCommend_Focused()
+		if ( focused )
 		{
 			if ( !file.keysRegistered )
 				EastStarCommend_RegisterKeys()
-			RuiSetString( GetScoreBoardFooterRui(), "footerText", EASTSTAR_COMMEND_HINT )
 		}
 		else
 			EastStarCommend_UnregisterKeys()
-		WaitFrame()
-	}
 
-	if ( clGlobal.showingScoreboard && IsValid( localPlayer ) )
-	{
-		ScoreboardLoseFocus( localPlayer )
-		var footer = GetScoreBoardFooterRui()
-		RuiSetGameTime( footer, "startFadeTime", Time() )
-		RuiSetString( footer, "footerText", Localize( "#RIGHT_SCOREBOARD_FOCUS" ) )
+		string text = ""
+		if ( focused && NSEastStarScoreboardSelectedIndex() != localPlayer.GetEntIndex() )
+		{
+			if ( EastStarCommend_SelectedCanRevoke() )
+				text = "[F] 取消讚"
+			else
+				text = file.liked ? "已讚" : "[F] 點讚"
+		}
+		if ( hint != null && text != shownText )
+		{
+			shownText = text
+			if ( text != "" )
+			{
+				Hud_SetText( hint, text )
+				if ( text == "[F] 取消讚" )
+					Hud_SetColor( hint, 255, 90, 90, 255 )
+				else if ( text == "已讚" )
+					Hud_SetColor( hint, 178, 200, 184, 255 )
+				else
+					Hud_SetColor( hint, 255, 255, 255, 255 )
+			}
+			Hud_SetVisible( hint, text != "" )
+		}
+		WaitFrame()
 	}
 }
 
@@ -376,8 +536,14 @@ void function EastStarCommend_Next( entity localPlayer )
 
 void function EastStarCommend_Press( entity localPlayer )
 {
-	if ( !IsValid( localPlayer ) || !EastStarCommend_Focused() || file.liked )
+	if ( !IsValid( localPlayer ) || !EastStarCommend_Focused() )
 		return
+	if ( file.liked )
+	{
+		if ( EastStarCommend_SelectedCanRevoke() )
+			localPlayer.ClientCommand( "eaststar_commend revoke" )
+		return
+	}
 	int selected = NSEastStarScoreboardSelectedIndex()
 	foreach ( entity target in GetPlayerArray() )
 	{
@@ -391,12 +557,14 @@ void function EastStarCommend_Press( entity localPlayer )
 
 void function EastStarCommend_UpdateRow( entity player, var rui )
 {
-	if ( EastStarCommend_WindowOpen() && IsValid( file.likedTarget ) && player == file.likedTarget )
-	{
-		string name = player.GetPlayerNameWithClanTag()
-		if ( player.HasBadReputation() )
-			name = "* " + name
-		RuiSetString( rui, "playerName", name + "  已赞" )
-	}
+	if ( !file.liked || file.likedTargetHandle == -1 || file.likedTargetHandle == 0 )
+		return
+	entity target = GetEntityFromEncodedEHandle( file.likedTargetHandle )
+	if ( !IsValid( target ) || player != target )
+		return
+	string name = player.GetPlayerNameWithClanTag()
+	if ( player.HasBadReputation() )
+		name = "* " + name
+	RuiSetString( rui, "playerName", "[+] " + name )
 }
 #endif

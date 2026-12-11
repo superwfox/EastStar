@@ -5,7 +5,7 @@ import {
   createWebsite, displayServerDescription, displayServerName, registeredServer, registeredServerKey, serverNameMaxBytes, serverUploadsMatchData
 } from './website.mjs';
 import { authorizeTtdmUpload, banReason, submitPlayerReport } from './match-services.mjs';
-import { canWriteLocalSave, claimCommendation, readCommendationInbox, submitCommendation } from './commendations.mjs';
+import { canWriteLocalSave, claimCommendation, readCommendationInbox, revokeCommendation, submitCommendation } from './commendations.mjs';
 import { enforceAimDetection } from './anticheat.mjs';
 import { confirmServerProbe, handleProbeRunner, heartbeatOnline, isServerRunOnline, liveServerState, readServerHubSnapshot, recordServerHeartbeat, serverHubStub, serverProbeVerdict } from './server-probes.mjs';
 
@@ -429,6 +429,7 @@ export function createMaster(registry, starterData) {
           return await confirmServerProbe(db, server, params.get('challenge'));
         }
         if (path === '/server/commend' && request.method === 'POST') return await submitCommendation(request, db, server, uidOf);
+        if (path === '/server/commend' && request.method === 'DELETE') return await revokeCommendation(request, db, server, uidOf);
         if (path === '/server/reports' && request.method === 'POST') return await submitPlayerReport(request, db, server, uidOf);
         if (path === '/server/anticheat/ban' && request.method === 'POST') return await enforceAimDetection(request, db, server, uidOf);
         if (path === '/accounts/write_persistence' && request.method === 'POST') return await save(request, db, params, server);
