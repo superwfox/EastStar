@@ -9,23 +9,29 @@ global function EastStarCommendClient_Init
 
 const float EASTSTAR_COMMEND_GRACE_SECONDS = 3.0
 
+#if SERVER
 struct
 {
 	int observedState = -1
 	float graceEndsAt = -1.0
-#if SERVER
 	string match
 	table<string, string> pending
 	table<string, string> sent
+} file
 #endif
+
 #if CLIENT
+struct
+{
+	int observedState = -1
+	float graceEndsAt = -1.0
 	bool available = false
 	bool watching = false
 	bool keysRegistered = false
 	bool liked = false
 	entity likedTarget
-#endif
 } file
+#endif
 
 bool function EastStarCommend_IsOpenPhase( int state )
 {
