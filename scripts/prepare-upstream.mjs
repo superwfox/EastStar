@@ -147,7 +147,6 @@ if (verify) {
     { Name: 'ns_eaststar_share_tps', DefaultValue: '1' },
     { Name: 'ns_eaststar_show_tps', DefaultValue: '1', Flags: 'ARCHIVE_PLAYERPROFILE' },
     { Name: 'ns_eaststar_report', DefaultValue: '1' },
-    { Name: 'ns_eaststar_commend_min_seconds', DefaultValue: '60' },
     { Name: 'ns_eaststar_anticheat', DefaultValue: '1' },
     { Name: 'ns_eaststar_ttdm_upload', DefaultValue: '0' }
   );

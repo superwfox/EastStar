@@ -159,11 +159,13 @@ void function EastStarInbox_Fetch()
 		bool fetched = file.requestedCursor == "" ? NSEastStarFetchInbox() : NSEastStarFetchOlderInbox( file.requestedCursor )
 		if ( !fetched )
 			return
-		while ( (response = NSEastStarPollInbox()) == "" )
+		response = NSEastStarPollInbox()
+		while ( response == "" )
 		{
 			if ( !EastStarInbox_Active() )
 				return
 			wait 0.1
+			response = NSEastStarPollInbox()
 		}
 	}
 	if ( !EastStarInbox_Active() || response == "error" )
@@ -369,8 +371,12 @@ void function EastStarInbox_ClaimAsync( string id )
 	}
 	if ( NSEastStarClaimInboxMail( id ) )
 	{
-		while ( (response = NSEastStarPollClaimInboxMail()) == "" )
+		response = NSEastStarPollClaimInboxMail()
+		while ( response == "" )
+		{
 			wait 0.1
+			response = NSEastStarPollClaimInboxMail()
+		}
 	}
 	else
 		response = "error"

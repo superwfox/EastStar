@@ -5,7 +5,7 @@ All notable changes to EastStar will be documented in this file.
 ## [Unreleased] - 2026-11-28
 
 ### Added
-- EastStar 专用服赛后可用滚轮或方向键选人，按 F 点赞，也可在聊天中输入 `!like 玩家名`。每名玩家每局限赞一次，双方默认需在线满 60 秒，可通过 `ns_eaststar_commend_min_seconds` 调整。
+- EastStar专用服在赛前预备、撤离和赛后结算开放点赞。离开这些阶段后有 3 秒缓冲。玩家可在记分板用滚轮或方向键选人并按 F 点赞，也可在聊天中输入 `!like 玩家名`。每名玩家每局限赞一次。
 - 大厅收件箱显示战地嘉奖和待领数量。每封嘉奖可领取 200 点，邮件领取与存档余额在主服中一起保存。
 
 ### Changed
