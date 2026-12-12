@@ -229,6 +229,7 @@ void function EastStarMapPool_Init()
 	EastStarMapPool_SetMatchOverCallback( EastStarMapPool_OnMatchOver )
 	AddClientCommandCallback( "eaststar_vote_skip", EastStarMapPool_ClientVoteSkip )
 	AddCallback_OnReceivedSayTextMessage( EastStarMapPool_Chat )
+	AddCallback_GameStateEnter( eGameState.Playing, EastStarMapPool_Remind )
 
 	if ( !EastStarMapPool_IsConfigured() )
 		return
@@ -316,6 +317,12 @@ void function EastStarMapPool_SkipCommand( array<string> args = [] )
 	EastStarMapPool_SwitchToPool( "console_skip" )
 }
 
+void function EastStarMapPool_Remind()
+{
+	if ( !IsLobby() && !EastStarMapPool_HasMapMod() && GetConVarBool( "ns_eaststar_enabled" ) && GetConVarBool( "ns_eaststar_vote_skip" ) )
+		Chat_ServerBroadcast( "!skip 投票跳图，票数达到房间容量的一半即通过。" )
+}
+
 bool function EastStarMapPool_IsVoteSkipChat( string raw )
 {
 	string text = strip( raw )
@@ -353,18 +360,23 @@ bool function EastStarMapPool_ClientVoteSkip( entity player, array<string> args 
 
 void function EastStarMapPool_ProcessVote( entity player )
 {
-	if ( !NSIsDedicated() || EastStarMapPool_HasMapMod() || !IsValid( player ) || player.IsBot() )
+	if ( !NSIsDedicated() || !IsValid( player ) || player.IsBot() )
 		return
+	if ( EastStarMapPool_HasMapMod() )
+	{
+		Chat_ServerPrivateMessage( player, "本服由地图模组管理跳图。", false )
+		return
+	}
 
 	if ( !GetConVarBool( "ns_eaststar_enabled" ) || !GetConVarBool( "ns_eaststar_vote_skip" ) )
 	{
-		Chat_ServerPrivateMessage( player, "【投票跳图】本服未开启投票跳图。", false )
+		Chat_ServerPrivateMessage( player, "本服未开启投票跳图。", false )
 		return
 	}
 
 	if ( IsLobby() || !GamePlaying() || file.switching )
 	{
-		Chat_ServerPrivateMessage( player, "【投票跳图】当前未在对局进行中，暂不可投票跳图。", false )
+		Chat_ServerPrivateMessage( player, file.switching ? "正在切换地图。" : "仅在对局中可投票跳图。", false )
 		return
 	}
 
@@ -374,7 +386,7 @@ void function EastStarMapPool_ProcessVote( entity player )
 
 	if ( uid in file.matchVotedUids )
 	{
-		Chat_ServerPrivateMessage( player, "【投票跳图】你本局已经投过票了。", false )
+		Chat_ServerPrivateMessage( player, "本局已投票，每人一票。", false )
 		return
 	}
 
@@ -393,12 +405,12 @@ void function EastStarMapPool_ProcessVote( entity player )
 		int passedVotes = file.windowVotes
 		file.windowActive = false
 		file.windowVotes = 0
-		Chat_ServerBroadcast( format( "【投票跳图】投票已通过（%d/%d），即将跳过当前地图。", passedVotes, threshold ) )
+		Chat_ServerBroadcast( format( "跳图通过（%d/%d 票），即将结束本局。", passedVotes, threshold ) )
 		thread EastStarMapPool_ExecuteVoteSkip()
 		return
 	}
 
-	Chat_ServerBroadcast( format( "【投票跳图】已有 %d/%d 人投票，30 秒内可输入 !skip 接力。", file.windowVotes, threshold ) )
+	Chat_ServerBroadcast( format( "跳图 %d/%d 票，30 秒内输入 !skip 接票。", file.windowVotes, threshold ) )
 	thread EastStarMapPool_RunVoteWindow( file.windowToken )
 }
 
@@ -506,7 +518,7 @@ void function EastStarMapPool_AdvanceMatchTime( int votes )
 
 	if ( currentEnd <= 0.0 )
 	{
-		Chat_ServerBroadcast( format( "【投票跳图】接力结束（%d/%d），未达半数，当前模式无计时限制。", votes, maxPlayers ) )
+		Chat_ServerBroadcast( format( "跳图未通过（%d 票），没有可缩短的计时。", votes ) )
 		return
 	}
 
@@ -515,7 +527,9 @@ void function EastStarMapPool_AdvanceMatchTime( int votes )
 		newEnd = now
 
 	SetServerVar( varName, newEnd )
-	Chat_ServerBroadcast( format( "【投票跳图】接力结束（%d/%d），未达半数，对局进度已推进 %s。",
-		votes, maxPlayers, EastStarMapPool_FormatDuration( advanceSec ) ) )
+	if ( newEnd <= now )
+		Chat_ServerBroadcast( format( "跳图未通过（%d 票），剩余时间已扣完。", votes ) )
+	else
+		Chat_ServerBroadcast( format( "跳图未通过（%d 票），计时缩短 %s。", votes, EastStarMapPool_FormatDuration( advanceSec ) ) )
 }
 #endif

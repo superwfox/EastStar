@@ -46,7 +46,7 @@ string function EastStarTitanLimit_RestrictedName( string titanClass )
 	if ( titanClass == "ronin" )
 		return "浪人"
 	if ( titanClass == "northstar" )
-		return "北極星"
+		return "北极星"
 	return ""
 }
 
@@ -107,7 +107,7 @@ TitanLoadoutDef function EastStarTitanLimit_SpawnLoadout( entity player, TitanLo
 		if ( !EastStarTitanLimit_HasSlot( player, fallback.titanClass ) )
 			fallback = GetDefaultTitanLoadout( EASTSTAR_TITAN_ION_INDEX )
 		if ( selection.team != team || selection.selected.titanClass != fallback.titanClass )
-			Chat_ServerPrivateMessage( player, "本隊" + EastStarTitanLimit_RestrictedName( preferred.titanClass ) + "名額已滿，本次使用備用泰坦。", false )
+			Chat_ServerPrivateMessage( player, "本队" + EastStarTitanLimit_RestrictedName( preferred.titanClass ) + "已满，本次使用备用泰坦。", false )
 		preferred = fallback
 	}
 	selection.team = team
@@ -123,7 +123,7 @@ bool function EastStarTitanLimit_Select( entity player, int index )
 	TitanLoadoutDef loadout = GetTitanLoadoutFromPersistentData( player, index )
 	if ( EastStarTitanLimit_Enabled() && !EastStarTitanLimit_HasSlot( player, loadout.titanClass ) )
 	{
-		Chat_ServerPrivateMessage( player, "本隊" + EastStarTitanLimit_RestrictedName( loadout.titanClass ) + "名額已滿，請選擇其他泰坦。", false )
+		Chat_ServerPrivateMessage( player, "本队" + EastStarTitanLimit_RestrictedName( loadout.titanClass ) + "已满（每队 2 名），请换机体。", false )
 		return false
 	}
 
@@ -134,7 +134,7 @@ bool function EastStarTitanLimit_Select( entity player, int index )
 	if ( selection.pending )
 	{
 		bool canSwap = !selection.swappedAtLanding && EastStarTitanLimit_InLandingWindow( player, selection )
-		string hint = canSwap ? "已選擇泰坦，按下蹲可立即換機體。" : "已選擇泰坦，將於下次重生時使用。"
+		string hint = canSwap ? "按下蹲立即换机，落地后 15 秒内有效。" : "本次无法立即换机，下次重生生效。"
 		Chat_ServerPrivateMessage( player, hint, false )
 	}
 	return true
@@ -201,12 +201,19 @@ void function EastStarTitanLimit_Confirm( entity player )
 	selection.pending = false
 	if ( selection.swappedAtLanding || selection.team != player.GetTeam() || !EastStarTitanLimit_InLandingWindow( player, selection ) )
 	{
-		Chat_ServerPrivateMessage( player, "本次落地換機窗口已結束，將於下次重生時重新檢查名額。", false )
+		string reason = "落地 15 秒内未交火才能换机。"
+		if ( selection.swappedAtLanding )
+			reason = "每次落地只能换机一次。"
+		else if ( selection.team != player.GetTeam() )
+			reason = "已换队，请在下次重生时换机。"
+		else if ( DistanceSqr( player.GetOrigin(), selection.landing ) > EASTSTAR_TITAN_LANDING_RADIUS_SQ )
+			reason = "距落点超过 128 单位，无法立即换机。"
+		Chat_ServerPrivateMessage( player, reason, false )
 		return
 	}
 	if ( !EastStarTitanLimit_HasSlot( player, selection.selected.titanClass ) )
 	{
-		Chat_ServerPrivateMessage( player, "新泰坦的名額已滿，請重新選擇。", false )
+		Chat_ServerPrivateMessage( player, "机体名额已满，请重选。", false )
 		return
 	}
 
@@ -215,7 +222,7 @@ void function EastStarTitanLimit_Confirm( entity player )
 	selection.replacing = false
 	selection.swappedAtLanding = replaced
 	if ( replaced )
-		Chat_ServerPrivateMessage( player, "已原地換機重生。", false )
+		Chat_ServerPrivateMessage( player, "已原地换机。", false )
 	else
-		Chat_ServerPrivateMessage( player, "暫時無法換機，將於下次重生時使用已選泰坦。", false )
+		Chat_ServerPrivateMessage( player, "换机失败，下次重生生效。", false )
 }

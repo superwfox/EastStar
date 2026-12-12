@@ -16,6 +16,7 @@ struct
 	int observedState = -1
 	float graceEndsAt = -1.0
 	string match
+	bool reminded = false
 	table<string, string> pending
 	table<string, string> sent
 	table<string, string> mailIds
@@ -29,9 +30,9 @@ struct
 	float graceEndsAt = -1.0
 	bool available = false
 	bool requestedAvailability = false
-	bool hintLookupFailed = false
 	bool watching = false
 	bool keysRegistered = false
+	array<int> meleeKeys
 	bool liked = false
 	bool canRevoke = false
 	int likedTargetHandle = -1
@@ -90,6 +91,12 @@ void function EastStarCommend_Connect( entity player )
 void function EastStarCommend_ServerPhaseChanged()
 {
 	EastStarCommend_TrackPhase()
+	// Evacuation may lead straight into postmatch. Show the reminder only once.
+	if ( !file.reminded && ( GetGameState() == eGameState.Epilogue || GetGameState() == eGameState.Postmatch ) )
+	{
+		file.reminded = true
+		Chat_ServerBroadcast( "记分板点赞或聊天发 !like 玩家名，对方可领 200 点。" )
+	}
 	if ( EastStarCommend_IsOpenPhase( GetGameState() ) )
 	{
 		foreach ( entity player in GetPlayerArray() )
@@ -176,14 +183,14 @@ void function EastStarCommend_Submit( entity player, string targetValue, bool by
 {
 	if ( !EastStarCommend_WindowOpen() )
 	{
-		EastStarCommend_Message( player, "点赞在赛前预备、撤离和赛后结算开放。" )
+		EastStarCommend_Message( player, "仅限赛前、撤离或结算时点赞。" )
 		return
 	}
 
 	string from = player.GetUID()
 	if ( from in file.sent || from in file.pending )
 	{
-		EastStarCommend_Message( player, from in file.sent ? "本局的点赞机会已使用。" : "点赞正在提交。" )
+		EastStarCommend_Message( player, from in file.sent ? "本局已点赞。" : "正在点赞。" )
 		return
 	}
 
@@ -206,7 +213,7 @@ void function EastStarCommend_Submit( entity player, string targetValue, bool by
 	}
 	if ( matches.len() != 1 )
 	{
-		EastStarCommend_Message( player, "未找到唯一匹配的在场玩家。" )
+		EastStarCommend_Message( player, "未找到玩家或有重名。" )
 		return
 	}
 
@@ -221,25 +228,25 @@ void function EastStarCommend_Submit( entity player, string targetValue, bool by
 	if ( NSEastStarSubmitCommend( file.match, GetMapName(), from, player.GetPlayerName(), to ) )
 		file.pending[ from ] <- to
 	else
-		EastStarCommend_Message( player, "点赞暂未提交，请稍后再试。" )
+		EastStarCommend_Message( player, "点赞失败，请重试。" )
 }
 
 void function EastStarCommend_Revoke( entity player )
 {
 	if ( !EastStarCommend_WindowOpen() )
 	{
-		EastStarCommend_Message( player, "點讚時段已結束。" )
+		EastStarCommend_Message( player, "点赞时段已结束。" )
 		return
 	}
 	string from = player.GetUID()
 	if ( from in file.pending )
 	{
-		EastStarCommend_Message( player, "點讚操作正在處理。" )
+		EastStarCommend_Message( player, "正在处理，请稍等。" )
 		return
 	}
 	if ( !(from in file.mailIds) || !(from in file.sent) )
 	{
-		EastStarCommend_Message( player, "目前沒有可以撤回的點讚。" )
+		EastStarCommend_Message( player, "没有可撤回的赞。" )
 		return
 	}
 
@@ -247,7 +254,7 @@ void function EastStarCommend_Revoke( entity player )
 	if ( NSEastStarRevokeCommend( file.match, from, to, file.mailIds[ from ] ) )
 		file.pending[ from ] <- to
 	else
-		EastStarCommend_Message( player, "暫時無法撤回，請稍後再試。" )
+		EastStarCommend_Message( player, "撤回失败，请重试。" )
 }
 
 void function EastStarCommend_RevokeResult( string fromUid, string toUid, bool ok, string reason, string matchId )
@@ -267,16 +274,16 @@ void function EastStarCommend_RevokeResult( string fromUid, string toUid, bool o
 			continue
 		if ( ok )
 		{
-			EastStarCommend_Message( player, "已取消點讚。" )
+			EastStarCommend_Message( player, "已撤回点赞。" )
 			ServerToClientStringCommand( player, "EastStarCommendRevoked" )
 		}
 		else if ( reason == "ALREADY_CLAIMED" )
 		{
-			EastStarCommend_Message( player, "對方已領取嘉獎，點讚無法撤回。" )
+			EastStarCommend_Message( player, "奖励已领，无法撤回。" )
 			EastStarCommend_NotifyMarked( player, toUid )
 		}
 		else
-			EastStarCommend_Message( player, "暫時無法撤回，請稍後再試。" )
+			EastStarCommend_Message( player, "撤回失败，请重试。" )
 		break
 	}
 }
@@ -298,16 +305,16 @@ void function EastStarCommend_Result( string fromUid, string toUid, bool ok, str
 			continue
 		if ( ok )
 		{
-			EastStarCommend_Message( player, "点赞已送出。" )
+			EastStarCommend_Message( player, "已点赞。" )
 			EastStarCommend_NotifyMarked( player, toUid )
 		}
 		else if ( reason == "ALREADY_COMMENDED" )
 		{
-			EastStarCommend_Message( player, "本局的点赞机会已使用。" )
+			EastStarCommend_Message( player, "本局已点赞。" )
 			EastStarCommend_NotifyMarked( player, "" )
 		}
 		else
-			EastStarCommend_Message( player, "点赞未能提交，请稍后再试。" )
+			EastStarCommend_Message( player, "点赞失败，请重试。" )
 		break
 	}
 }
@@ -390,7 +397,7 @@ bool function EastStarCommend_SelectedCanRevoke()
 
 void function EastStarCommend_ScoreboardOpened()
 {
-	if ( file.watching || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() || !GetConVarBool( "ns_eaststar_enabled" ) )
+	if ( file.watching || !clGlobal.showingScoreboard || !GetConVarBool( "ns_eaststar_enabled" ) )
 		return
 	file.watching = true
 	thread EastStarCommend_WatchScoreboard()
@@ -398,115 +405,118 @@ void function EastStarCommend_ScoreboardOpened()
 
 bool function EastStarCommend_Focused()
 {
-	return file.available && EastStarCommend_WindowOpen() && clGlobal.showingScoreboard &&
+	return clGlobal.showingScoreboard &&
 		NSEastStarScoreboardSelectedIndex() > 0 && GetConVarBool( "ns_eaststar_enabled" )
+}
+
+void function EastStarCommend_SetFooter( bool revoke, bool controller )
+{
+	// Keep the four actions inside the stock footer without resizing the Ping anchor.
+	string text = Localize( "#LEFT_SCOREBOARD_EXIT" ) + " " + Localize( "#X_BUTTON_MUTE" )
+	if ( Origin_IsOverlayAvailable() )
+		text += " " + Localize( "#Y_BUTTON_VIEW_PROFILE" )
+
+	// Keyboard RUI tokens name actions, not physical keys. Never resolve an unbound action.
+	string prompt = file.meleeKeys.len() > 0 ? "%melee%" : "[F]"
+	if ( controller )
+		prompt = "%[RIGHT|melee]%"
+	string action = revoke ? "^FF5A5A00" + prompt + " 取消讚^FFFFFFFF" : prompt + " 點讚"
+	RuiSetString( GetScoreBoardFooterRui(), "footerText", text + " " + action )
 }
 
 void function EastStarCommend_WatchScoreboard()
 {
-	// The stock show callback runs before the scoreboard is displayed.
-	WaitFrame()
-	entity localPlayer = GetLocalClientPlayer()
-	if ( !IsValid( localPlayer ) || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() )
-	{
-		file.watching = false
-		return
-	}
 	EndSignal( clGlobal.signalDummy, "OnHideScoreboard" )
-
-	var hint = null
-	try
-	{
-		var scoreboard = HudElement( "Scoreboard" )
-		hint = HudElement( "EastStarScoreboardCommendHint", scoreboard )
-	}
-	catch ( error )
-	{
-		if ( !file.hintLookupFailed )
-		{
-			file.hintLookupFailed = true
-			printt( "[EastStar commend] Scoreboard hint lookup failed:", error )
-		}
-	}
-	if ( hint == null && !file.hintLookupFailed )
-	{
-		file.hintLookupFailed = true
-		printt( "[EastStar commend] Scoreboard hint is unavailable: EastStarScoreboardCommendHint" )
-	}
-	OnThreadEnd( function() : ( hint )
+	OnThreadEnd( function() : ()
 	{
 		EastStarCommend_UnregisterKeys()
-		if ( hint != null )
-			Hud_SetVisible( hint, false )
 		file.watching = false
 	} )
 
-	while ( !file.available )
+	// ShowScoreboardMP initializes the stock footer after the show callback.
+	WaitFrame()
+	bool autoFocusHandled = false
+	bool lastRevoke = false
+	bool lastController = false
+	while ( clGlobal.showingScoreboard && GetConVarBool( "ns_eaststar_enabled" ) )
 	{
-		if ( !EastStarCommend_WindowOpen() || !IsValid( localPlayer ) )
-			return
-		// A server notification sent during connection can precede client VM initialization.
-		if ( !file.requestedAvailability )
+		entity localPlayer = GetLocalClientPlayer()
+		if ( !IsValid( localPlayer ) )
 		{
+			EastStarCommend_UnregisterKeys()
+			WaitFrame()
+			continue
+		}
+
+		bool windowOpen = EastStarCommend_WindowOpen()
+		if ( !windowOpen )
+			autoFocusHandled = false
+		else if ( !file.available && !file.requestedAvailability )
+		{
+			// A notification during connection can precede client VM initialization.
 			file.requestedAvailability = true
 			localPlayer.ClientCommand( "eaststar_commend_ready" )
 		}
-		WaitFrame()
-	}
-	if ( !IsValid( localPlayer ) || !clGlobal.showingScoreboard || !EastStarCommend_WindowOpen() )
-		return
-
-	ScoreboardFocus( localPlayer )
-	WaitFrame()
-	if ( NSEastStarScoreboardSelectedIndex() == localPlayer.GetEntIndex() && GetPlayerArray().len() > 1 )
-		ScoreboardSelectNextPlayer( localPlayer )
-
-	string shownText = ""
-	while ( EastStarCommend_WindowOpen() && clGlobal.showingScoreboard )
-	{
-		bool focused = IsValid( localPlayer ) && EastStarCommend_Focused()
-		if ( focused )
+		if ( windowOpen && !autoFocusHandled )
 		{
-			if ( !file.keysRegistered )
+			if ( EastStarCommend_Focused() )
+				autoFocusHandled = true
+			else if ( file.available )
+			{
+				autoFocusHandled = true
+				ScoreboardFocus( localPlayer )
+				WaitFrame()
+				if ( IsValid( localPlayer ) && EastStarCommend_Focused() &&
+					NSEastStarScoreboardSelectedIndex() == localPlayer.GetEntIndex() && GetPlayerArray().len() > 1 )
+					ScoreboardSelectNextPlayer( localPlayer )
+			}
+		}
+
+		// Manual focus always shows the action, even when the server window is closed.
+		if ( IsValid( localPlayer ) && EastStarCommend_Focused() )
+		{
+			bool revoke = EastStarCommend_SelectedCanRevoke()
+			bool controller = IsControllerModeActive()
+			bool newFocus = !file.keysRegistered
+			if ( newFocus )
 				EastStarCommend_RegisterKeys()
+			if ( newFocus || revoke != lastRevoke || controller != lastController )
+			{
+				EastStarCommend_SetFooter( revoke, controller )
+				lastRevoke = revoke
+				lastController = controller
+			}
 		}
 		else
 			EastStarCommend_UnregisterKeys()
-
-		string text = ""
-		if ( focused && NSEastStarScoreboardSelectedIndex() != localPlayer.GetEntIndex() )
-		{
-			if ( EastStarCommend_SelectedCanRevoke() )
-				text = "[F] 取消讚"
-			else
-				text = file.liked ? "已讚" : "[F] 點讚"
-		}
-		if ( hint != null && text != shownText )
-		{
-			shownText = text
-			if ( text != "" )
-			{
-				Hud_SetText( hint, text )
-				if ( text == "[F] 取消讚" )
-					Hud_SetColor( hint, 255, 90, 90, 255 )
-				else if ( text == "已讚" )
-					Hud_SetColor( hint, 178, 200, 184, 255 )
-				else
-					Hud_SetColor( hint, 255, 255, 255, 255 )
-			}
-			Hud_SetVisible( hint, text != "" )
-		}
 		WaitFrame()
 	}
 }
 
 void function EastStarCommend_RegisterKeys()
 {
-	RegisterButtonPressedCallback( MOUSE_WHEEL_UP, EastStarCommend_Previous )
-	RegisterButtonPressedCallback( MOUSE_WHEEL_DOWN, EastStarCommend_Next )
-	RegisterButtonPressedCallback( KEY_UP, EastStarCommend_Previous )
-	RegisterButtonPressedCallback( KEY_DOWN, EastStarCommend_Next )
-	RegisterButtonPressedCallback( KEY_F, EastStarCommend_Press )
+	// Snapshot keyboard/mouse slots on focus. Gamepad melee must not trigger a commend.
+	for ( int code = KEY_0; code <= MOUSE_WHEEL_DOWN; code++ )
+	{
+		string bind = GetKeyBinding( code ).tolower()
+		if ( bind == "+melee" || bind == "melee" )
+			file.meleeKeys.append( code )
+	}
+	foreach ( int button in file.meleeKeys )
+		RegisterButtonPressedCallback( button, EastStarCommend_Press )
+	if ( file.meleeKeys.len() == 0 )
+		RegisterButtonPressedCallback( KEY_F, EastStarCommend_Press )
+	if ( !file.meleeKeys.contains( MOUSE_WHEEL_UP ) )
+		RegisterButtonPressedCallback( MOUSE_WHEEL_UP, EastStarCommend_Previous )
+	if ( !file.meleeKeys.contains( MOUSE_WHEEL_DOWN ) )
+		RegisterButtonPressedCallback( MOUSE_WHEEL_DOWN, EastStarCommend_Next )
+	if ( !file.meleeKeys.contains( KEY_UP ) )
+		RegisterButtonPressedCallback( KEY_UP, EastStarCommend_Previous )
+	if ( !file.meleeKeys.contains( KEY_DOWN ) )
+		RegisterButtonPressedCallback( KEY_DOWN, EastStarCommend_Next )
+	// RIGHT normally runs ScoreboardFocus, which would select the local player again.
+	DeregisterConCommandTriggeredCallback( "scoreboard_focus", ScoreboardFocus )
+	RegisterButtonPressedCallback( BUTTON_DPAD_RIGHT, EastStarCommend_Press )
 	file.keysRegistered = true
 }
 
@@ -514,11 +524,21 @@ void function EastStarCommend_UnregisterKeys()
 {
 	if ( !file.keysRegistered )
 		return
-	DeregisterButtonPressedCallback( MOUSE_WHEEL_UP, EastStarCommend_Previous )
-	DeregisterButtonPressedCallback( MOUSE_WHEEL_DOWN, EastStarCommend_Next )
-	DeregisterButtonPressedCallback( KEY_UP, EastStarCommend_Previous )
-	DeregisterButtonPressedCallback( KEY_DOWN, EastStarCommend_Next )
-	DeregisterButtonPressedCallback( KEY_F, EastStarCommend_Press )
+	foreach ( int button in file.meleeKeys )
+		DeregisterButtonPressedCallback( button, EastStarCommend_Press )
+	if ( file.meleeKeys.len() == 0 )
+		DeregisterButtonPressedCallback( KEY_F, EastStarCommend_Press )
+	if ( !file.meleeKeys.contains( MOUSE_WHEEL_UP ) )
+		DeregisterButtonPressedCallback( MOUSE_WHEEL_UP, EastStarCommend_Previous )
+	if ( !file.meleeKeys.contains( MOUSE_WHEEL_DOWN ) )
+		DeregisterButtonPressedCallback( MOUSE_WHEEL_DOWN, EastStarCommend_Next )
+	if ( !file.meleeKeys.contains( KEY_UP ) )
+		DeregisterButtonPressedCallback( KEY_UP, EastStarCommend_Previous )
+	if ( !file.meleeKeys.contains( KEY_DOWN ) )
+		DeregisterButtonPressedCallback( KEY_DOWN, EastStarCommend_Next )
+	file.meleeKeys.clear()
+	DeregisterButtonPressedCallback( BUTTON_DPAD_RIGHT, EastStarCommend_Press )
+	RegisterConCommandTriggeredCallback( "scoreboard_focus", ScoreboardFocus )
 	file.keysRegistered = false
 }
 
@@ -538,13 +558,30 @@ void function EastStarCommend_Press( entity localPlayer )
 {
 	if ( !IsValid( localPlayer ) || !EastStarCommend_Focused() )
 		return
+	if ( !EastStarCommend_WindowOpen() )
+	{
+		NSChatWriteLine( 1, "仅限赛前、撤离或结算时点赞。" )
+		return
+	}
+	int selected = NSEastStarScoreboardSelectedIndex()
+	if ( selected == localPlayer.GetEntIndex() )
+	{
+		NSChatWriteLine( 1, "不能给自己点赞。" )
+		return
+	}
+	if ( !file.available )
+	{
+		NSChatWriteLine( 1, "点赞暂不可用。" )
+		return
+	}
 	if ( file.liked )
 	{
 		if ( EastStarCommend_SelectedCanRevoke() )
 			localPlayer.ClientCommand( "eaststar_commend revoke" )
+		else
+			NSChatWriteLine( 1, file.canRevoke ? "选中 [+] 玩家可撤回。" : "本局已点赞，无法撤回。" )
 		return
 	}
-	int selected = NSEastStarScoreboardSelectedIndex()
 	foreach ( entity target in GetPlayerArray() )
 	{
 		if ( IsValid( target ) && target != localPlayer && target.GetEntIndex() == selected )
@@ -553,6 +590,7 @@ void function EastStarCommend_Press( entity localPlayer )
 			return
 		}
 	}
+	NSChatWriteLine( 1, "请重新选择玩家。" )
 }
 
 void function EastStarCommend_UpdateRow( entity player, var rui )

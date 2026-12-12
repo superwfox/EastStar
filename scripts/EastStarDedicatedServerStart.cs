@@ -197,7 +197,7 @@ public sealed class EastStarDedicatedTui
         DetectMapManagementMods(directory);
         AddLine("Starting EastStar dedicated server on UDP " + port + ".");
         if (hasMapManagementMod)
-            AddLine("这些配置目前由 " + mapModNamesText + " 模组管理");
+            AddLine(MapModNotice);
         else if (!modeInitialized && ShouldAutoTriggerModeWizard(directory, port))
             OpenModeConfig(true);
         int code;
@@ -378,13 +378,18 @@ public sealed class EastStarDedicatedTui
         dirty = true;
     }
 
+    private string MapModNotice
+    {
+        get { return "已检测到 " + mapModNamesText + "，内置 /mode、/skip 和投票跳图已停用。"; }
+    }
+
     private void ToggleConfig(StreamWriter stdin)
     {
         int option = ConfigOrder[configSelection];
         bool enabled = !config[option];
         if (option == VoteSkipOption && hasMapManagementMod)
         {
-            AddLine("这些配置目前由 " + mapModNamesText + " 模组管理");
+            AddLine(MapModNotice);
             return;
         }
         if (option == PasswordOption)
@@ -778,6 +783,8 @@ public sealed class EastStarDedicatedTui
                 int position = first + row;
                 int option = ConfigOrder[position];
                 string value = config[option] ? "开启" : "关闭";
+                if (option == VoteSkipOption && hasMapManagementMod)
+                    value = "模组接管";
                 string state = Fit("[" + value + "]", configWidth);
                 int stateColumn = configWidth - Width(state);
                 string label = Fit((position == configSelection ? "› " : "  ") + ConfigLabels[option],
@@ -950,7 +957,7 @@ public sealed class EastStarDedicatedTui
     {
         if (hasMapManagementMod)
         {
-            AddLine("这些配置目前由 " + mapModNamesText + " 模组管理");
+            AddLine(MapModNotice);
             return;
         }
         OpenModeConfig(false);
@@ -1194,7 +1201,7 @@ public sealed class EastStarDedicatedTui
     {
         if (hasMapManagementMod)
         {
-            AddLine("这些配置目前由 " + mapModNamesText + " 模组管理");
+            AddLine(MapModNotice);
             return;
         }
         if (configuredMode.Length == 0 || configuredMapPool.Count == 0)

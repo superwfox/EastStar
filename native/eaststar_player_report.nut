@@ -49,7 +49,7 @@ void function EastStarReport_Remind()
 {
 	if ( !GetConVarBool( "ns_eaststar_enabled" ) || !GetConVarBool( "ns_eaststar_report" ) )
 		return
-	Chat_ServerBroadcast( "对局举报：在控制台输入 !report 或 ！report，再输入玩家名和原因。按 Tab 补全玩家名。" )
+	Chat_ServerBroadcast( "控制台举报：!report 玩家名 原因，Tab 补全名字。" )
 }
 
 bool function EastStarReport_Receive( entity reporter, array<string> args )
@@ -59,15 +59,20 @@ bool function EastStarReport_Receive( entity reporter, array<string> args )
 		EastStarReport_Message( reporter, "举报未发送", "本服务器未开启举报功能。" )
 		return true
 	}
-	if ( args.len() != 2 || GetGameState() != eGameState.Playing )
+	if ( args.len() != 2 )
 		return true
+	if ( GetGameState() != eGameState.Playing )
+	{
+		EastStarReport_Message( reporter, "举报未发送", "请在对局进行时举报。" )
+		return true
+	}
 
 	array<entity> targets
 	foreach ( entity player in GetPlayerArray() )
 		if ( player != reporter && EastStarReport_Hex( player.GetPlayerName() ) == args[0] )
 			targets.append( player )
 	if ( targets.len() != 1 )
-		EastStarReport_Message( reporter, "举报未发送", "没有找到唯一的在场玩家，请按 Tab 选择。" )
+		EastStarReport_Message( reporter, "举报未发送", "请按 Tab 选择其他在场玩家。" )
 	else
 	{
 		string target = targets[0].GetUID()
@@ -84,6 +89,6 @@ void function EastStarReport_Result( string reporterId, string target, string wa
 	foreach ( entity player in GetPlayerArray() )
 		if ( player.GetUID() == reporterId )
 			EastStarReport_Message( player, sent ? "举报已提交" : "举报未发送",
-				sent ? "维护者可在官网查看。" : "请确认目标玩家仍在本局，两次举报间隔至少 30 秒。" )
+				sent ? "等待维护者处理。" : "请确认玩家仍在场，举报需间隔 30 秒。" )
 }
 #endif

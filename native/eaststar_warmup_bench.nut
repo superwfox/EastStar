@@ -56,7 +56,7 @@ void function EastStarWarmup_Connect( entity player )
 
 	file.waiting = player
 	ScreenFadeFromBlack( player, 0.25 )
-	Chat_ServerPrivateMessage( player, "暖服候補：你剛加入人數較多的一方，先觀戰。兩隊可配平或正式開局時自動入場。", false )
+	Chat_ServerPrivateMessage( player, "本队多一人，先观战。人数配平或开局时自动入场。", false )
 	thread EastStarWarmup_WaitForSlot( player )
 }
 
@@ -93,7 +93,7 @@ void function EastStarWarmup_Release( int imc, int militia )
 	if ( imc != militia )
 		SetTeam( player, imc < militia ? TEAM_IMC : TEAM_MILITIA )
 	player.Signal( "PlayerRespawnStarted" ) // Stop the spectator thread even before a spawn is available.
-	Chat_ServerPrivateMessage( player, "暖服候補結束，已安排入場。", false )
+	Chat_ServerPrivateMessage( player, "候补结束，正在入场。", false )
 	if ( GetGameState() >= eGameState.Prematch )
 		thread EastStarWarmup_EnterAtMatchStart( player )
 }

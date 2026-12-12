@@ -63,9 +63,8 @@ void function EastStarSwitch_Remind()
 	}
 	if ( GetConVarBool( "ns_eaststar_enabled" ) && GetConVarBool( "ns_eaststar_team_switch" ) &&
 		GetConVarBool( "ns_allow_team_change" ) && EastStarSwitch_ModeAllowed() )
-		Chat_ServerBroadcast( "自由换边：在聊天或控制台输入 !switch 或 ！switch。" +
-			( isTtdm ? "泰坦争斗满房时，开局 3 分钟后可按比分差和相对强度发起全场换边。"
-				: "满房时按当局 K/D 交换。" ) )
+		Chat_ServerBroadcast( isTtdm ? "!switch 换边，满房时按分差和相对强度调队。"
+			: "!switch 换边，满房时与对面一人互换。" )
 }
 
 ClServer_MessageStruct function EastStarSwitch_Chat( ClServer_MessageStruct message )
@@ -114,7 +113,7 @@ bool function EastStarSwitch_Request( entity player, bool modeAllowsSwitch )
 	}
 	if ( player in file.nextSwitchTime && Time() < file.nextSwitchTime[player] )
 	{
-		Chat_ServerPrivateMessage( player, "换边间隔为 5 秒，请稍后再试。", false )
+		Chat_ServerPrivateMessage( player, format( "换边冷却中，还剩 %d 秒。", int( ceil( file.nextSwitchTime[player] - Time() ) ) ), false )
 		return true
 	}
 
@@ -272,13 +271,13 @@ void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 	float now = Time()
 	if ( file.ttdmStartedAt < 0.0 || now < file.ttdmStartedAt + EASTSTAR_SWITCH_TTDM_WARMUP )
 	{
-		Chat_ServerPrivateMessage( requester, "泰坦争斗满房时，开局 3 分钟后才可发起换边。", false )
+		Chat_ServerPrivateMessage( requester, "满房调队需开局满 3 分钟。", false )
 		return
 	}
 	if ( now < file.ttdmNextSwitchTime )
 	{
 		int seconds = int( ceil( file.ttdmNextSwitchTime - now ) )
-		Chat_ServerPrivateMessage( requester, format( "全场换边冷却中，请在 %d 秒后再试。", seconds ), false )
+		Chat_ServerPrivateMessage( requester, format( "调队冷却中，还剩 %d 秒。", seconds ), false )
 		return
 	}
 	int imcScore = GameRules_GetTeamScore( TEAM_IMC )
@@ -286,7 +285,7 @@ void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 	int gap = maxint( imcScore, militiaScore ) - minint( imcScore, militiaScore )
 	if ( gap < 4 )
 	{
-		Chat_ServerPrivateMessage( requester, "比分差至少为 4 分才可发起全场换边。", false )
+		Chat_ServerPrivateMessage( requester, format( "当前分差 %d，至少差 4 分才能调队。", gap ), false )
 		return
 	}
 
@@ -298,7 +297,8 @@ void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 	array<int> selected = EastStarSwitch_SelectTtdmPairs( minint( gap, 15 ), capacity, imc, militia )
 	if ( selected.len() == 0 )
 	{
-		Chat_ServerPrivateMessage( requester, "双方暂无符合条件的同名次玩家。", false )
+		Chat_ServerPrivateMessage( requester, imc.len() == 0 || militia.len() == 0
+			? "两队都需要有伤害满 2000 的玩家。" : "没有可交换的同名次玩家，每人每局只调一次。", false )
 		return
 	}
 
