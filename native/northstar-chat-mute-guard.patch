@@ -1,0 +1,37 @@
+diff --git a/launcher/primedev/client/chatcommand.cpp b/launcher/primedev/client/chatcommand.cpp
+--- a/launcher/primedev/client/chatcommand.cpp
++++ b/launcher/primedev/client/chatcommand.cpp
+@@ -2,6 +2,33 @@
+ #include "tier1/cmd.h"
+ #include "localchatwriter.h"
+ #include "squirrel/squirrel.h"
++
++#include <cstring>
++
++static bool(__fastcall* o_IsPlayerMutedOrBlockedByClientNum)(int) = nullptr;
++
++static bool __fastcall h_IsPlayerMutedOrBlockedByClientNum(int nClientNum)
++{
++	// Anonymous SayText uses -1. Adding one would select the world entity.
++	if (nClientNum < 0 || nClientNum >= 32)
++		return false;
++	return o_IsPlayerMutedOrBlockedByClientNum(nClientNum);
++}
++
++ON_DLL_LOAD_CLIENT("client.dll", EastStarChatMuteGuard, (CModule module))
++{
++	constexpr unsigned char signature[] = {0x48, 0x83, 0xEC, 0x28, 0xFF, 0xC1, 0xE8, 0x75, 0xF1, 0xE8, 0xFF};
++	auto address = module.Offset(0x55BF90).RCast<void*>();
++	unsigned char bytes[sizeof(signature)]{};
++	if (!ReadProcessMemory(GetCurrentProcess(), address, bytes, sizeof(bytes), nullptr) ||
++		std::memcmp(bytes, signature, sizeof(bytes)) != 0)
++	{
++		spdlog::warn("[EastStar chat] Unexpected mute check signature; index guard not installed");
++		return;
++	}
++	o_IsPlayerMutedOrBlockedByClientNum = reinterpret_cast<decltype(o_IsPlayerMutedOrBlockedByClientNum)>(address);
++	HookAttach(&(PVOID&)o_IsPlayerMutedOrBlockedByClientNum, (PVOID)h_IsPlayerMutedOrBlockedByClientNum);
++}
+ 
+ // note: isIngameChat is an int64 because the whole register the arg is stored in needs to be 0'd out to work
+ // if isIngameChat is false, we use network chat instead

@@ -360,6 +360,34 @@ export function createMaster(registry, starterData) {
         if (!join || (join.state !== 'active' && join.expires <= now())) fail(404, 'CONNECTION_REJECTED', 'Join ticket expired');
         return json({ success: true, state: join.state, reason: join.reject_reason });
       }
+      if (path === '/client/friends_status' && request.method === 'POST') {
+        await clientAuth(db, uidOf(params.get('id')), bearerToken(request));
+        const body = await new Response(await readBody(request, 8192)).json().catch(() => null);
+        if (!Array.isArray(body?.uids) || body.uids.length > 200 || body.uids.some(id => typeof id !== 'string'))
+          fail(400, 'BAD_REQUEST', 'Expected up to 200 EA IDs');
+        const ids = [...new Set(body.uids.map(uidOf))];
+        const friends = {};
+        if (!ids.length) return json({ friends });
+        const time = now();
+        // One JSON parameter keeps 200 IDs below the D1 bind limit.
+        const [rows, snapshot] = await Promise.all([query(db, `SELECT j.uid, run.server_id, run.boot_id,
+          run.name, run.map, run.playlist, run.max_players, COALESCE(run.password_hash,'') != '' AS locked,
+          app.name AS approved_name, app.status, (${serverProbeVerdict}) AS probe_verdict, (${heartbeatOnline}) AS heartbeat_online
+          FROM joins j JOIN server_runs run ON run.server_id=j.server_id AND run.boot_id=j.boot_id
+          LEFT JOIN server_applications app ON app.id=run.server_id
+          WHERE j.uid IN (SELECT value FROM json_each(?)) AND j.state IN ('ready','active')
+          AND (j.state='active' OR j.expires>?) AND run.stopped_at IS NULL`,
+        time, time, time, JSON.stringify(ids), time).all(), readServerHubSnapshot(env)]);
+        for (const row of rows.results) {
+          const live = liveServerState(row, snapshot);
+          const listed = catalog.has(row.server_id);
+          if ((!listed && row.status !== 'approved') || !isServerRunOnline(row, live)) continue;
+          friends[row.uid] = { server_id: row.server_id, name: displayServerName(listed ? row.name : row.approved_name),
+            map: live?.map ?? row.map, playlist: live?.playlist ?? row.playlist, player_count: live?.playerCount ?? 0,
+            max_players: live?.maxPlayers ?? row.max_players, has_password: Boolean(row.locked) };
+        }
+        return json({ friends });
+      }
       if ((path === '/client/inbox' && request.method === 'GET') ||
           (path === '/client/inbox/claim' && request.method === 'POST')) {
         const uid = uidOf(params.get('id'));

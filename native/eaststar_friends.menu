@@ -1,0 +1,275 @@
+#base "eaststar_welcome_fonts.res"
+
+"resource/ui/menus/eaststar_friends.menu"
+{
+	menu
+	{
+		ControlName Frame
+		xpos 0
+		ypos 0
+		wide f0
+		tall f0
+		visible 1
+		enabled 1
+		infocus_bgcolor_override "0 0 0 0"
+		outoffocus_bgcolor_override "0 0 0 0"
+
+		Vignette
+		{
+			ControlName ImagePanel
+			InheritProperties MenuVignette
+		}
+		MenuHeader
+		{
+			ControlName Label
+			InheritProperties MenuTitle
+			labelText "好友"
+		}
+		TopBar
+		{
+			ControlName ImagePanel
+			InheritProperties MenuTopBar
+		}
+
+		Friend0
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 157
+			wide 440
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		FriendStatus0
+		{
+			ControlName Label
+			xpos 575
+			ypos 157
+			wide 1120
+			tall 60
+			font Default_28
+			textAlignment west
+			mouseInputEnabled 0
+			visible 0
+		}
+
+		Friend1
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 222
+			wide 440
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		FriendStatus1
+		{
+			ControlName Label
+			xpos 575
+			ypos 222
+			wide 1120
+			tall 60
+			font Default_28
+			textAlignment west
+			mouseInputEnabled 0
+			visible 0
+		}
+
+		Friend2
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 287
+			wide 440
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		FriendStatus2
+		{
+			ControlName Label
+			xpos 575
+			ypos 287
+			wide 1120
+			tall 60
+			font Default_28
+			textAlignment west
+			mouseInputEnabled 0
+			visible 0
+		}
+
+		Friend3
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 352
+			wide 440
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		FriendStatus3
+		{
+			ControlName Label
+			xpos 575
+			ypos 352
+			wide 1120
+			tall 60
+			font Default_28
+			textAlignment west
+			mouseInputEnabled 0
+			visible 0
+		}
+
+		Friend4
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 417
+			wide 440
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		FriendStatus4
+		{
+			ControlName Label
+			xpos 575
+			ypos 417
+			wide 1120
+			tall 60
+			font Default_28
+			textAlignment west
+			mouseInputEnabled 0
+			visible 0
+		}
+
+		Friend5
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			xpos 120
+			ypos 482
+			wide 440
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+
+		FriendStatus5
+		{
+			ControlName Label
+			xpos 575
+			ypos 482
+			wide 1120
+			tall 60
+			font Default_28
+			textAlignment west
+			mouseInputEnabled 0
+			visible 0
+		}
+
+		Status
+		{
+			ControlName Label
+			xpos 120
+			ypos 630
+			wide 850
+			tall 60
+			font Default_28
+			textAlignment northwest
+
+			visible 1
+		}
+		PageText
+		{
+			ControlName Label
+			xpos 320
+			ypos 553
+			wide 80
+			tall 60
+			font Default_28
+			textAlignment center
+
+			visible 1
+		}
+
+		PreviousPage
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			labelText "上一頁"
+			font Default_28
+			textAlignment center
+			defaultBgColor_override "30 30 30 190"
+			defaultFgColor_override "255 255 255 255"
+			armedBgColor_override "220 220 220 245"
+			armedFgColor_override "20 20 20 255"
+			disabledBgColor_override "20 20 20 110"
+			disabledFgColor_override "140 140 140 180"
+			xpos 120
+			ypos 553
+			wide 180
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+		NextPage
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			labelText "下一頁"
+			font Default_28
+			textAlignment center
+			defaultBgColor_override "30 30 30 190"
+			defaultFgColor_override "255 255 255 255"
+			armedBgColor_override "220 220 220 245"
+			armedFgColor_override "20 20 20 255"
+			disabledBgColor_override "20 20 20 110"
+			disabledFgColor_override "140 140 140 180"
+			xpos 420
+			ypos 553
+			wide 180
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+		Refresh
+		{
+			ControlName RuiButton
+			InheritProperties RuiSmallButton
+			labelText "刷新"
+			font Default_28
+			textAlignment center
+			defaultBgColor_override "30 30 30 190"
+			defaultFgColor_override "255 255 255 255"
+			armedBgColor_override "220 220 220 245"
+			armedFgColor_override "20 20 20 255"
+			disabledBgColor_override "20 20 20 110"
+			disabledFgColor_override "140 140 140 180"
+			xpos 630
+			ypos 553
+			wide 220
+			tall 60
+			autoNavigate 1
+			visible 1
+		}
+		FooterButtons
+		{
+			ControlName CNestedPanel
+			InheritProperties FooterButtons
+		}
+	}
+}

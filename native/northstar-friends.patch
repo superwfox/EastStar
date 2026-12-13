@@ -1,0 +1,299 @@
+diff --git a/launcher/primedev/scripts/client/scriptmodmenu.cpp b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+--- a/launcher/primedev/scripts/client/scriptmodmenu.cpp
++++ b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+@@ -55,13 +55,10 @@ static void PrepareEastStarOfficialConnection()
+ 	spdlog::info("EastStar menu mode: Official (restrict_server_commands={})", restrictServerCommands);
+ }
+ 
++#include "eaststar-parties.inl"
++
+ // Use the same official entry points as Ion. Leave each engine operation intact.
+ AUTOHOOK_INIT()
+-AUTOHOOK(EastStarJoinPartyRoom, engine.dll + 0x187C70, int64_t, __fastcall, (int64_t room))
+-{
+-	PrepareEastStarOfficialConnection();
+-	return EastStarJoinPartyRoom(room);
+-}
+ 
+ AUTOHOOK(EastStarMatchmake, engine.dll + 0xF220, int*, __fastcall, ())
+ {
+@@ -77,6 +74,7 @@ AUTOHOOK(EastStarSilentConnect, engine.dll + 0x76F00, int*, __fastcall, (int64_t
+ 
+ ON_DLL_LOAD_CLIENT_RELIESON("engine.dll", EastStarOfficialConnection, (ConCommand, ConVar), (CModule module))
+ {
++	InstallPartyHooks(module);
+ 	s_multiplayerPermissionRequestHandle = module.Offset(0x8AADD8).RCast<int*>();
+ 	s_cancelEngineHttpRequest = module.Offset(0x16FDE0).RCast<decltype(s_cancelEngineHttpRequest)>();
+ 	AUTOHOOK_DISPATCH()
+diff --git a/launcher/primedev/masterserver/masterserver.h b/launcher/primedev/masterserver/masterserver.h
+--- a/launcher/primedev/masterserver/masterserver.h
++++ b/launcher/primedev/masterserver/masterserver.h
+@@ -143,7 +143,7 @@ public:
+ 	void ClearServerList();
+ 	void RequestServerList();
+ 	void RequestMainMenuPromos();
+-	void AuthenticateOriginWithMasterServer(const char* uid, const char* originToken);
++	void AuthenticateOriginWithMasterServer(const char* uid, const char* originToken, bool friendsOnly = false);
+ 	void AuthenticateWithOwnServer(const char* uid, const char* playerToken);
+ 	bool BeginEastStarLocalLobbyAuth();
+ 	int GetEastStarLocalLobbyAuthStatus() const;
+diff --git a/launcher/primedev/masterserver/masterserver.cpp b/launcher/primedev/masterserver/masterserver.cpp
+--- a/launcher/primedev/masterserver/masterserver.cpp
++++ b/launcher/primedev/masterserver/masterserver.cpp
+@@ -73,7 +73,7 @@ RemoteServerInfo::RemoteServerInfo(
+ void SetCommonHttpClientOptions(CURL* curl)
+ {
+ 	curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+-	curl_easy_setopt(curl, CURLOPT_VERBOSE, !EastStarEnabled() && Cvar_ns_curl_log_enable->GetBool());
++	curl_easy_setopt(curl, CURLOPT_VERBOSE, !EastStarEnabled() && !g_pVanillaCompatibility->HasEastStarMenu() && Cvar_ns_curl_log_enable->GetBool());
+ 	if (EastStarEnabled())
+ 		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+ 	curl_easy_setopt(curl, CURLOPT_USERAGENT, &NSUserAgent);
+@@ -81,7 +81,7 @@ void SetCommonHttpClientOptions(CURL* curl)
+ 	// seconds.
+ 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+ 	// curl_easy_setopt(curl, CURLOPT_STDERR, stdout);
+-	if (!EastStarEnabled() && CommandLine()->FindParm("-msinsecure")) // TODO: this check doesn't seem to work
++	if (!EastStarEnabled() && !g_pVanillaCompatibility->HasEastStarMenu() && CommandLine()->FindParm("-msinsecure")) // TODO: this check doesn't seem to work
+ 	{
+ 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+ 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+@@ -140,9 +140,10 @@ static void LogOriginAuthRejection(const std::string& code, const std::string& m
+ 		knownCode ? std::string_view(code) : "(unrecognized)", knownMessage ? std::string_view(message) : "(unrecognized)");
+ }
+ 
+-void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, const char* originToken)
++void MasterServerManager::AuthenticateOriginWithMasterServer(const char* uid, const char* originToken, bool friendsOnly)
+ {
+-	if (m_bOriginAuthWithMasterServerInProgress || g_pVanillaCompatibility->GetVanillaCompatibility())
++	if (m_bOriginAuthWithMasterServerInProgress || (g_pVanillaCompatibility->GetVanillaCompatibility() &&
++		(!friendsOnly || !g_pVanillaCompatibility->HasEastStarMenu() || originToken)))
+ 		return;
+ 
+ 	// do this here so it's instantly set
+diff --git a/launcher/primedev/scripts/client/scriptoriginauth.cpp b/launcher/primedev/scripts/client/scriptoriginauth.cpp
+--- a/launcher/primedev/scripts/client/scriptoriginauth.cpp
++++ b/launcher/primedev/scripts/client/scriptoriginauth.cpp
+@@ -7,6 +7,17 @@
+ 
+ extern ConVar* Cvar_ns_has_agreed_to_send_token;
+ 
++ADD_SQFUNC("bool", NSEastStarBeginFriendsAuth, "", "", ScriptContext::UI)
++{
++	auto* master = g_pMasterServerManager;
++	bool allowed = master && g_pVanillaCompatibility->HasEastStarMenu() && g_pLocalPlayerUserID && *g_pLocalPlayerUserID &&
++		Cvar_ns_has_agreed_to_send_token->GetInt() == 1;
++	if (allowed && !master->m_bOriginAuthWithMasterServerInProgress && !master->m_bOriginAuthWithMasterServerSuccessful)
++		master->AuthenticateOriginWithMasterServer(g_pLocalPlayerUserID, nullptr, true);
++	g_pSquirrel[context]->pushbool(sqvm, allowed);
++	return SQRESULT_NOTNULL;
++}
++
+ ADD_SQFUNC("bool", NSBeginEastStarMasterAuth, "", "", ScriptContext::UI)
+ {
+ 	auto* master = g_pMasterServerManager;
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/_menus.nut
+@@ -963,6 +963,7 @@ void function InitMenus()
+ 	AddMenu( "InboxFrontMenu", $"resource/ui/menus/inbox_front.menu", InitInboxFrontMenu )
+ 	AddMenu( "Inbox", $"resource/ui/menus/inbox.menu", InitInboxMenu )
+ 	AddEastStarInboxMenu()
++	AddEastStarFriendsMenu()
+ 	AddMenu( "BrowseCommunities", $"resource/ui/menus/communities_browse.menu" )
+ 	AddMenu( "CommunityEditMenu", $"resource/ui/menus/community_edit.menu" )
+ 	AddMenu( "CommunityAdminSendMessage", $"resource/ui/menus/community_sendMessage.menu" )
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_lobby.nut
+@@ -325,6 +325,12 @@ void function SetupComboButtonTest( var menu )
+ 		Hud_AddEventHandler( file.inviteRoomButton, UIE_CLICK, StartPrivateMatch )
+ 	#endif
+ 
++	if ( NSEastStarMenuEnabled() )
++	{
++		var friendsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, EastStarFriendsTitle() )
++		Hud_AddEventHandler( friendsButton, UIE_CLICK, OpenEastStarFriends )
++	}
++
+ 	file.inviteFriendsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "#MENU_TITLE_INVITE_FRIENDS" )
+ 	Hud_AddEventHandler( file.inviteFriendsButton, UIE_CLICK, InviteFriendsIfAllowed )
+ 
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/panel_mainmenu.nut
+@@ -1,5 +1,6 @@
+ untyped
+ 
++global function EastStarResumeFriendJoin
+ global function InitMainMenuPanel
+ global function UpdatePromoData
+ 
+@@ -99,6 +100,8 @@ void function InitMainMenuPanel()
+ 		Hud_AddEventHandler( file.fdButton, UIE_CLICK, OnPlayFDButton_Activate )
+ 		var eastStarButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, "啓動 EastStar" )
+ 		Hud_AddEventHandler( eastStarButton, UIE_CLICK, OnPlayNSButton_Activate )
++		var friendsButton = AddComboButton( comboStruct, headerIndex, buttonIndex++, EastStarFriendsTitle() )
++		Hud_AddEventHandler( friendsButton, UIE_CLICK, OpenEastStarFriends )
+ 	}
+ 	else
+ 	{
+@@ -202,7 +205,9 @@ void function OnShowMainMenuPanel()
+ 	if ( NSEastStarMenuEnabled() )
+ 	{
+ 		int target = NSConsumeEastStarMenuTarget()
+-		if ( target != eEastStarMenuTarget.NONE )
++		if ( target == eEastStarMenuTarget.NONE && NSEastStarGetPendingFriendJoinKind() != 0 )
++			thread EastStarResumeFriendJoin()
++		else if ( target != eEastStarMenuTarget.NONE )
+ 			thread LaunchEastStarMenuTarget( target )
+ 	}
+ 	else
+@@ -637,6 +642,23 @@ void function OnPlayNSButton_Activate( var button )
+ 	}
+ }
+ 
++void function EastStarResumeFriendJoin()
++{
++	WaitFrame()
++	float deadline = Time() + 5.0
++	while ( IsConnected() && Time() < deadline )
++		WaitFrame()
++	int kind = NSEastStarGetPendingFriendJoinKind()
++	if ( kind == 0 )
++		return
++	if ( IsConnected() || GetTopNonDialogMenu() != file.menu || file.switchingMode || (kind == 1) == (VANILLA != 0) )
++	{
++		NSEastStarClearPendingFriendJoin()
++		return
++	}
++	SelectEastStarMenuTarget( kind == 1 ? eEastStarMenuTarget.OFFICIAL_MULTIPLAYER : eEastStarMenuTarget.EASTSTAR )
++}
++
+ void function SelectEastStarMenuTarget( int target )
+ {
+ 	if ( file.switchingMode || IsConnected() || GetTopNonDialogMenu() != file.menu )
+@@ -652,6 +674,7 @@ void function SelectEastStarMenuTarget( int target )
+ 
+ 	if ( !NSQueueEastStarMenuTarget( target ) )
+ 	{
++		NSEastStarClearPendingFriendJoin()
+ 		ShowEastStarMenuError( "Please wait for the current connection to finish, then try again." )
+ 		return
+ 	}
+@@ -665,6 +688,12 @@ void function SelectEastStarMenuTarget( int target )
+ 
+ void function LaunchEastStarMenuTarget( int target )
+ {
++	// Consume once, before any wait, failure or cancellation.
++	int friendKind = NSEastStarGetPendingFriendJoinKind()
++	string friendTarget = NSEastStarGetPendingFriendJoinTarget()
++	NSEastStarClearPendingFriendJoin()
++	if ( friendKind != 0 && ( (friendKind == 1) != (target == eEastStarMenuTarget.OFFICIAL_MULTIPLAYER) || friendTarget == "" ) )
++		return
+ 	file.switchingMode = true
+ 	OnThreadEnd(
+ 		function() : ()
+@@ -712,6 +741,12 @@ void function LaunchEastStarMenuTarget( int target )
+ 					return
+ 				}
+ 			}
++			if ( friendKind == 1 )
++			{
++				if ( !NSEastStarJoinOfficialParty( friendTarget ) )
++					ShowEastStarMenuError( "EA 派對暫不可用" )
++				return
++			}
+ 			Lobby_SetAutoFDOpen( target == eEastStarMenuTarget.FRONTIER_DEFENSE )
+ 			LaunchMP()
+ 		}
+@@ -728,7 +763,10 @@ void function LaunchEastStarMenuTarget( int target )
+ 			return
+ 	}
+ 
+-	TryAuthWithLocalServer( true )
++	if ( friendKind == 2 )
++		EastStarJoinFriendServer( friendTarget )
++	else
++		TryAuthWithLocalServer( true )
+ }
+ 
+ bool function AuthenticateWithEastStarMaster( DialogData progress )
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_serverbrowser.nut
+@@ -1,6 +1,7 @@
+ untyped
+ // Only way to get Hud_GetPos(sliderButton) working was to use untyped
+ 
++global function EastStarBrowseFriendServer
+ global function AddNorthstarServerBrowserMenu
+ global function OnServerSelected_Threaded
+ 
+@@ -71,6 +72,7 @@ struct serverStruct
+ 
+ struct
+ {
++	string friendServer = ""
+ 	// UI state vars
+ 	var menu
+ 	int focusedServerIndex = 0
+@@ -468,8 +470,15 @@ void function UpdateServerInfoBasedOnRes()
+ // //////////////////////////
+ // Open/close callbacks
+ // //////////////////////////
++void function EastStarBrowseFriendServer( string id )
++{
++	file.friendServer = id
++	AdvanceMenu( GetMenu( "ServerBrowserMenu" ) )
++}
++
+ void function OnCloseServerBrowserMenu()
+ {
++	file.friendServer = ""
+ 	try
+ 	{
+ 		DeregisterButtonPressedCallback( MOUSE_WHEEL_UP, OnScrollUp )
+@@ -493,7 +502,7 @@ void function OnServerBrowserMenuOpened()
+ 
+ 	file.scrollOffset = 0
+ 	// dont rerequest if we came from the connect menu
+-	if ( !NSIsRequestingServerList() && uiGlobal.lastMenuNavDirection != MENU_NAV_BACK )
++	if ( !NSIsRequestingServerList() && (file.friendServer != "" || uiGlobal.lastMenuNavDirection != MENU_NAV_BACK) )
+ 	{
+ 		NSClearRecievedServerList()
+ 		NSRequestServerList()
+@@ -806,6 +815,8 @@ void function WaitForServerListRequest()
+ 	while ( NSIsRequestingServerList() )
+ 		WaitFrame()
+ 
++	string friendServer = file.friendServer
++	file.friendServer = ""
+ 	file.serverListRequestFailed = !NSMasterServerConnectionSuccessful()
+ 	if ( file.serverListRequestFailed )
+ 	{
+@@ -815,6 +826,24 @@ void function WaitForServerListRequest()
+ 	{
+ 		FilterAndUpdateList( 0 )
+ 		Hud_SetFocused( Hud_GetChild( file.menu, "BtnServer1" ) )
++		if ( friendServer != "" && GetActiveMenu() == file.menu )
++		{
++			foreach ( ServerInfo server in NSGetGameServers() )
++			{
++				if ( server.id != friendServer )
++					continue
++				if ( server.maxPlayerCount > 0 && server.playerCount >= server.maxPlayerCount )
++					EastStarFriendsError( "伺服器已滿" )
++				else
++				{
++					file.focusedServer = server
++					file.cancelConnection = false
++					thread OnServerSelected_Threaded()
++				}
++				return
++			}
++			EastStarFriendsError( "伺服器暫不可用" )
++		}
+ 	}
+ }
+ 

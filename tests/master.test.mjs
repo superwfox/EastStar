@@ -703,3 +703,30 @@ test('registry issues close after review or permanent application withdrawal', a
   assert.equal(requests.at(-1).url, `${issuesApi}/25`);
   assert.equal(requests.at(-1).body, '{"state":"closed"}');
 });
+
+test('friend status requires login and exposes only live, public run details', async t => {
+  const db = isolatedDatabase();
+  t.after(() => db.sqlite.close());
+  const id = '1'.repeat(32), boot = 'b'.repeat(32), token = 'a'.repeat(32);
+  const handle = createMaster(validateRegistry([{ id, owner: 'maintainer', host: '1.1.1.1', port: 37015 }]),
+    readFileSync(new URL('../src/upstream/default-pdata.base64', import.meta.url), 'utf8'));
+  const env = { DB: db, SERVER_HUB: { idFromName: x => x, get: () => ({ getSnapshot: () => ({
+    [id]: { bootId: boot, map: 'mp_test', playlist: 'ttdm', playerCount: 10, maxPlayers: 10 }
+  }) }) } };
+  db.sqlite.prepare("INSERT INTO server_runs (server_id, boot_id, address, port, generation, name, description, map, playlist, max_players, password_hash, mods, started_at) VALUES (?, ?, '1.1.1.1', 37015, 1, 'Trial', '', 'mp_angel_city', 'tdm', 12, 'secret', '[]', ?)").run(id, boot, now());
+  for (const uid of ['101','102','103','104']) {
+    db.sqlite.prepare('INSERT INTO players VALUES (?, ?, ?, ?)').run(uid, uid, await hash(token), now()+600);
+    db.sqlite.prepare('INSERT INTO joins (ticket,uid,server_id,boot_id,state,expires) VALUES (?,?,?,?,?,?)')
+      .run(uid, uid, id, boot, uid === '101' ? 'pending' : uid === '102' ? 'active' : 'ready', uid === '103' ? now()+60 : 0);
+  }
+  const request = (uids, key = token) => handle(new Request('https://example.com/client/friends_status?id=101',
+    { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: JSON.stringify({ uids }) }), env);
+  assert.equal((await request([], '')).status, 401);
+  assert.equal((await request(['bad'])).status, 400);
+  const ids = Array.from({ length: 200 }, (_, i) => String(i+1));
+  assert.equal((await request([...ids,'201'])).status, 400);
+  const expected = { server_id: id, name: 'Trial', map: 'mp_test', playlist: 'ttdm', player_count: 10, max_players: 10, has_password: true };
+  assert.deepEqual(await (await request(ids)).json(), { friends: { 102: expected, 103: expected } });
+  db.sqlite.exec('UPDATE server_runs SET stopped_at=1');
+  assert.deepEqual(await (await request(ids)).json(), { friends: {} });
+});

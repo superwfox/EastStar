@@ -63,7 +63,7 @@ for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.pat
   'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch',
   'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch',
   'northstar-match-setup.patch', 'northstar-menu-auth-retry.patch', 'northstar-websocket.patch',
-  'northstar-version.patch', 'northstar-map-pool.patch', 'northstar-join-retry.patch', 'northstar-commendations.patch']) {
+  'northstar-version.patch', 'northstar-map-pool.patch', 'northstar-join-retry.patch', 'northstar-commendations.patch', 'northstar-friends.patch', 'northstar-mod-warning.patch', 'northstar-chat-mute-guard.patch']) {
   // Upstream includes CRLF files whose patch context must retain the carriage returns.
   git(target, '-c', 'core.whitespace=cr-at-eol', 'apply', join(root, 'native', filename));
 }
@@ -75,6 +75,10 @@ if (verify) {
   copyFileSync(join(root, 'native', 'eaststar-anticheat.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar-anticheat.inl'));
   copyFileSync(join(root, 'native', 'eaststar-dedicated-tui.inl'), join(target, 'launcher', 'primedev', 'dedicated', 'eaststar-dedicated-tui.inl'));
   copyFileSync(join(root, 'native', 'eaststar-install.h'), join(target, 'launcher', 'primedev', 'config', 'eaststar-install.h'));
+  copyFileSync(join(root, 'native', 'eaststar-friends.inl'), join(target, 'launcher', 'primedev', 'masterserver', 'eaststar-friends.inl'));
+  for (const file of ['eaststar-balance-scan.h', 'eaststar-mod-warning.inl'])
+    copyFileSync(join(root, 'native', file), join(target, 'launcher', 'primedev', 'mods', file));
+  copyFileSync(join(root, 'native', 'eaststar-parties.inl'), join(target, 'launcher', 'primedev', 'scripts', 'client', 'eaststar-parties.inl'));
   const serverConfigs = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'cfg', 'server');
   copyFileSync(join(root, 'native', 'eaststar_handling.cfg'), join(serverConfigs, 'eaststar_handling.cfg'));
   const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
@@ -136,8 +140,11 @@ if (verify) {
   copyFileSync(join(root, 'native', 'menu_eaststar_title.nut'), join(clientMod, 'scripts', 'vscripts', 'ui', 'menu_eaststar_title.nut'));
   copyFileSync(join(root, 'native', 'eaststar_inbox.menu'), join(clientMod, 'resource', 'ui', 'menus', 'eaststar_inbox.menu'));
   copyFileSync(join(root, 'native', 'menu_eaststar_inbox.nut'), join(clientMod, 'scripts', 'vscripts', 'ui', 'menu_eaststar_inbox.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_friends.menu'), join(clientMod, 'resource', 'ui', 'menus', 'eaststar_friends.menu'));
+  copyFileSync(join(root, 'native', 'menu_eaststar_friends.nut'), join(clientMod, 'scripts', 'vscripts', 'ui', 'menu_eaststar_friends.nut'));
   const clientManifest = join(target, 'mods', 'Northstar.Client', 'mod.json');
   const client = JSON.parse(readFileSync(clientManifest, 'utf8'));
+  client.Scripts.push({ Path: 'ui/menu_eaststar_friends.nut', RunOn: 'UI' });
   client.Scripts.push({ Path: 'ui/menu_eaststar_inbox.nut', RunOn: 'UI' });
   writeFileSync(clientManifest, JSON.stringify(client, null, '\t') + '\n');
   const customMod = join(target, 'mods', 'Northstar.Custom');

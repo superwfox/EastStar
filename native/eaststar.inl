@@ -1299,6 +1299,7 @@ std::future<long> SyncEastStarDedicatedPassword(std::string password)
 
 #include "eaststar-anticheat.inl"
 #include "eaststar-commendations.inl"
+#include "eaststar-friends.inl"
 
 ADD_SQFUNC("bool", NSEastStarSubmitPlayerReport, "string reporter, string target, string reasonHex, string warnedMatch", "", ScriptContext::SERVER)
 {

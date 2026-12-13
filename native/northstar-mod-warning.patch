@@ -1,0 +1,199 @@
+diff --git a/launcher/primedev/mods/mod.h b/launcher/primedev/mods/mod.h
+--- a/launcher/primedev/mods/mod.h
++++ b/launcher/primedev/mods/mod.h
+@@ -1,3 +1,4 @@
++#include <unordered_set>
+ #include <optional>
+ class Mod;
+ 
+@@ -76,6 +77,9 @@
+ public:
+ 	// runtime stuff
+ 	bool m_bEnabled = true;
++	bool m_bEastStarBalanceWarning = false;
++	inline static std::unordered_set<std::string> s_sessionOverrides;
++	std::string BalanceKey() const { return m_ModDirectory.string() + "\n" + Name + "\n" + Version; }
+ 	bool m_bSuspendedForOfficial = false;
+ 	bool m_bWasReadSuccessfully = false;
+ 	fs::path m_ModDirectory;
+diff --git a/launcher/primedev/mods/modmanager.cpp b/launcher/primedev/mods/modmanager.cpp
+--- a/launcher/primedev/mods/modmanager.cpp
++++ b/launcher/primedev/mods/modmanager.cpp
+@@ -18,6 +18,8 @@
+ #include <sstream>
+ #include <vector>
+ #include <regex>
++
++#include "eaststar-mod-warning.inl"
+ 
+ ModManager* g_pModManager;
+ 
+@@ -566,6 +568,9 @@
+ 
+ 		if (mod.m_bWasReadSuccessfully)
+ 		{
++			mod.m_bEastStarBalanceWarning = EastStarBalanceRisk(mod);
++			if (mod.m_bEastStarBalanceWarning)
++				mod.m_bEnabled = Mod::s_sessionOverrides.contains(mod.BalanceKey());
+ 			if (mod.m_bEnabled)
+ 				spdlog::info("'{}' loaded successfully, version {}", mod.Name, mod.Version);
+ 			else
+@@ -642,7 +647,7 @@
+ 		if (!m_EnabledModsCfg[mod.Name.c_str()].HasMember(mod.Version.c_str()))
+ 			m_EnabledModsCfg[mod.Name.c_str()].AddMember(
+ 				rapidjson_document::StringRefType(mod.Version.c_str()), false, m_EnabledModsCfg.GetAllocator());
+-		m_EnabledModsCfg[mod.Name.c_str()][mod.Version.c_str()].SetBool(mod.m_bEnabled || mod.m_bSuspendedForOfficial);
++		m_EnabledModsCfg[mod.Name.c_str()][mod.Version.c_str()].SetBool(!mod.m_bEastStarBalanceWarning && (mod.m_bEnabled || mod.m_bSuspendedForOfficial));
+ 	}
+ 
+ 	// Exporting manifesto version
+@@ -774,9 +779,9 @@
+ 			if (isUsingOldFormat && oldEnabledModsCfg.HasMember(mod.Name.c_str()) && oldEnabledModsCfg[mod.Name.c_str()].IsBool())
+ 			{
+ 				modIsEnabled = oldEnabledModsCfg[mod.Name.c_str()].GetBool();
+-				mod.m_bEnabled = modIsEnabled;
+-			}
+-			m_EnabledModsCfg[mod.Name.c_str()][mod.Version.c_str()].SetBool(modIsEnabled);
++				mod.m_bEnabled = !mod.m_bEastStarBalanceWarning && modIsEnabled;
++			}
++			m_EnabledModsCfg[mod.Name.c_str()][mod.Version.c_str()].SetBool(!mod.m_bEastStarBalanceWarning && modIsEnabled);
+ 
+ 			newModsDetected = true;
+ 		}
+diff --git a/launcher/primedev/scripts/client/scriptmodmenu.cpp b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+--- a/launcher/primedev/scripts/client/scriptmodmenu.cpp
++++ b/launcher/primedev/scripts/client/scriptmodmenu.cpp
+@@ -72,9 +72,13 @@
+ 	return EastStarSilentConnect(command);
+ }
+ 
++ON_DLL_LOAD_CLIENT("engine.dll", EastStarPresence, (CModule module))
++{
++	InstallPartyHooks(module);
++}
++
+ ON_DLL_LOAD_CLIENT_RELIESON("engine.dll", EastStarOfficialConnection, (ConCommand, ConVar), (CModule module))
+ {
+-	InstallPartyHooks(module);
+ 	s_multiplayerPermissionRequestHandle = module.Offset(0x8AADD8).RCast<int*>();
+ 	s_cancelEngineHttpRequest = module.Offset(0x16FDE0).RCast<decltype(s_cancelEngineHttpRequest)>();
+ 	AUTOHOOK_DISPATCH()
+@@ -234,6 +238,31 @@
+ 	return SQRESULT_NOTNULL;
+ }
+ 
++ADD_SQFUNC("bool", NSEastStarModHasBalanceWarning, "string modName, string modVersion", "", ScriptContext::UI)
++{
++	auto* vm = g_pSquirrel[context];
++	bool warning = false;
++	for (const auto& mod : g_pModManager->m_LoadedMods)
++		if (mod.Name == vm->getstring(sqvm, 1) && mod.Version == vm->getstring(sqvm, 2))
++			warning |= mod.m_bEastStarBalanceWarning;
++	vm->pushbool(sqvm, warning);
++	return SQRESULT_NOTNULL;
++}
++
++ADD_SQFUNC("void", NSEastStarConfirmTemporaryMod, "string modName, string modVersion", "", ScriptContext::UI)
++{
++	auto* vm = g_pSquirrel[context];
++	for (auto& mod : g_pModManager->m_LoadedMods)
++		if (mod.m_bEastStarBalanceWarning && mod.Name == vm->getstring(sqvm, 1) && mod.Version == vm->getstring(sqvm, 2) &&
++			!(mod.RequiredOnClient && g_pVanillaCompatibility->HasEastStarMenu() && g_pVanillaCompatibility->GetVanillaCompatibility()))
++		{
++			Mod::s_sessionOverrides.insert(mod.BalanceKey());
++			mod.m_bEnabled = true;
++			break;
++		}
++	return SQRESULT_NULL;
++}
++
+ ADD_SQFUNC(
+ 	"void",
+ 	NSSetModEnabled,
+@@ -250,6 +279,11 @@
+ 	{
+ 		if (!mod.Name.compare(modName) && !mod.Version.compare(modVersion))
+ 		{
++			if (mod.m_bEastStarBalanceWarning)
++			{
++				if (enabled) return SQRESULT_NULL;
++				Mod::s_sessionOverrides.erase(mod.BalanceKey());
++			}
+ 			if (!mod.RequiredOnClient || !g_pVanillaCompatibility->HasEastStarMenu() ||
+ 				!g_pVanillaCompatibility->GetVanillaCompatibility())
+ 				mod.m_bEnabled = enabled;
+diff --git a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut
+--- a/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut
++++ b/mods/Northstar.Client/mod/scripts/vscripts/ui/menu_ns_modmenu.nut
+@@ -33,11 +33,14 @@
+ 	array<var> panels
+ 	int scrollOffset = 0
+ 	array<ModInfo> enabledMods
++	string warningName
++	string warningVersion
+ 	var currentButton
+ 	string searchTerm
+ 	ModInfo& lastMod
+ } file
+ 
++const string EASTSTAR_BALANCE_NOTICE = "該Mod在一定程度上破壞了遊戲平衡，已自動停用；如果您認為存在誤判可以聯繫我們。"
+ const int PANELS_LEN = 15
+ const string[ 3 ] CORE_MODS = [ "Northstar.Client", "Northstar.Coop", "Northstar.CustomServers" ] // Shows a warning if you try to disable these
+ 
+@@ -212,10 +215,36 @@
+ 	Hud_SetVisible( Hud_GetChild( file.menu, "WarningLegendImage" ), required )
+ }
+ 
++void function EastStarConfirmTemporaryMod()
++{
++	NSEastStarConfirmTemporaryMod( file.warningName, file.warningVersion )
++	ValidateScrollOffset()
++	foreach ( mod in NSGetModInformation( file.warningName ) )
++	{
++		if ( mod.name == file.warningName && mod.version == file.warningVersion )
++		{
++			SetControlBarColor( mod )
++			break
++		}
++	}
++}
++
+ void function OnModButtonPressed( var button )
+ {
+ 	ModInfo mod = file.mods[ int( Hud_GetScriptID( Hud_GetParent( button ) ) ) + file.scrollOffset - 1 ].mod
+ 	string modName = mod.name
++	if ( !mod.enabled && NSEastStarModHasBalanceWarning( modName, mod.version ) )
++	{
++		file.warningName = modName
++		file.warningVersion = mod.version
++		DialogData dialogData
++		dialogData.header = "警告"
++		dialogData.message = EASTSTAR_BALANCE_NOTICE + "\n\n確定要臨時強制啟用該Mod嗎？"
++		AddDialogButton( dialogData, "取消" )
++		AddDialogButton( dialogData, "強制啟用", EastStarConfirmTemporaryMod )
++		OpenDialog( dialogData )
++		return
++	}
+ 	if ( StaticFind( modName ) && mod.enabled )
+ 		CoreModToggleDialog( modName )
+ 	else
+@@ -477,7 +506,9 @@
+ 			Hud_SetVisible( box, true )
+ 			Hud_SetVisible( line, false )
+ 
+-			Hud_SetVisible( warning, mod.requiredOnClient )
++			bool balanceWarning = NSEastStarModHasBalanceWarning( mod.name, mod.version )
++			RuiSetFloat3( Hud_GetRui( warning ), "basicImageColor", balanceWarning ? <1.0, 0.82, 0.15> : <1.0, 1.0, 1.0> )
++			Hud_SetVisible( warning, balanceWarning || mod.requiredOnClient )
+ 
+ 			SetModEnabledHelperImageAsset( enabledImage, c.mod )
+ 		}
+@@ -540,6 +571,8 @@
+ 	string modName = mod.name
+ 
+ 	string ret
++	if ( NSEastStarModHasBalanceWarning( modName, mod.version ) )
++		ret = EASTSTAR_BALANCE_NOTICE + "\n\n"
+ 	// version
+ 	ret += format( "Version %s\n", mod.version )
+ 
