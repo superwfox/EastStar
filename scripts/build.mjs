@@ -1,6 +1,7 @@
 import { access, cp, readFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { validateRegistry } from '../src/registry.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -71,10 +72,12 @@ await writeFile(new URL('index.mjs', workerOutput), `import { createMaster } fro
 await writeFile(new URL('index.txt', assetsOutput), await read('public-info.txt'));
 
 if (hasWebsite) {
-  const files = ['index.html', 'site.css', 'site.js', 'site.config.js', 'servers.js', 'refer/eaststar-ui.css'];
-  await mkdir(new URL('refer/', assetsOutput), { recursive: true });
-  await Promise.all(files.map(file => cp(new URL(file, websiteSource), new URL(file, assetsOutput))));
-  await cp(new URL('assets/', websiteSource), new URL('assets/', assetsOutput), { recursive: true });
+  execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], {
+    cwd: websiteSource, stdio: 'inherit'
+  });
+  const websiteDist = new URL('dist/', websiteSource);
+  await access(new URL('index.html', websiteDist));
+  await cp(websiteDist, assetsOutput, { recursive: true });
   await writeFile(new URL('_headers', assetsOutput), `/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

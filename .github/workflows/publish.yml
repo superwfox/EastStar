@@ -39,6 +39,9 @@ jobs:
         with:
           node-version: '24'
       - name: Verify and build
+        id: build
+        # The first Worker push can precede the companion Vue repository push.
+        if: github.event_name == 'workflow_dispatch' || hashFiles('website-source/vite.config.js') != ''
         env:
           REQUESTED_WEB_SHA: ${{ inputs.web_sha }}
         shell: bash
@@ -58,8 +61,7 @@ jobs:
           node --check src/registry-notifications.mjs
           node --check src/match-services.mjs
           npm test
-          node --check "$EASTSTAR_WEB_DIR/site.js"
-          node --check "$EASTSTAR_WEB_DIR/servers.js"
+          npm ci --prefix "$EASTSTAR_WEB_DIR"
           node --check "$EASTSTAR_WEB_DIR/site.config.js"
           node scripts/prepare-upstream.mjs --verify
           npm run build
@@ -69,6 +71,7 @@ jobs:
           test ! -e dist/cloudflare/assets/_routes.json
           npx --yes wrangler@4 deploy --dry-run --config .wrangler/worker.jsonc
       - name: Migrate D1 and deploy verified build
+        if: success() && steps.build.outcome == 'success'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
