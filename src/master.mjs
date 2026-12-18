@@ -407,7 +407,21 @@ export function createMaster(registry, starterData) {
           return new Response(null, { status: 204, headers: noStore });
         }
         if (path === '/server/ttdm_authorize' && request.method === 'POST') {
-          return await authorizeTtdmUpload(db, await serverAuth(request, env, db, false));
+          const trace = request.headers.get('X-TTDM-Request-Id') ?? '';
+          const requestId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(trace) ? trace : null;
+          let stage = 'server_auth';
+          try {
+            const server = await serverAuth(request, env, db, false);
+            stage = 'upload_quota';
+            return await authorizeTtdmUpload(db, server);
+          } catch (error) {
+            // D1 errors may include bound values. Only record a fixed category.
+            if (!(error instanceof ApiError) || error.status >= 500) {
+              const category = String(error?.message ?? '').includes('D1_ERROR') ? 'd1' : 'internal';
+              console.error('TTDM authorization failed', { requestId, stage, category });
+            }
+            throw error;
+          }
         }
         const server = await serverAuth(request, env, db);
         if (path === '/server/add_server' && request.method === 'POST') return await register(request, db, server, params);

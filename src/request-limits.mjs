@@ -68,6 +68,11 @@ export function withRequestLimits(handle) {
             return response(path, 429);
           }
         } catch {
+          if (path === '/server/ttdm_authorize') {
+            const trace = request.headers.get('X-TTDM-Request-Id') ?? '';
+            const requestId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(trace) ? trace : null;
+            console.error('TTDM authorization failed', { requestId, stage: 'ip_limit' });
+          }
           return response(path, 503);
         }
       }
