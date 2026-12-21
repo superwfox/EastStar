@@ -1,0 +1,18 @@
+{
+  "Name": "EastStar.TeamSwitch",
+  "Description": "Handle team changes and full-server swaps.",
+  "Version": "1.0.0",
+  "LoadPriority": 4,
+  "RequiredOnClient": false,
+  "Dependencies": { "HAS_EASTSTAR_TTDM_METRICS": "EastStar.TtdmMetrics" },
+  "ConVars": [
+    { "Name": "ns_eaststar_team_switch", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_team_switch.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarSwitch_Init" }
+    }
+  ]
+}

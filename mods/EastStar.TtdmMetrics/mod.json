@@ -1,0 +1,14 @@
+{
+  "Name": "EastStar.TtdmMetrics",
+  "Description": "Collect TTDM damage and contribution for team balancing, switching and match recording.",
+  "Version": "1.0.0",
+  "LoadPriority": 2,
+  "RequiredOnClient": false,
+  "Scripts": [
+    {
+      "Path": "eaststar_ttdm_metrics.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarMetrics_Init" }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "Name": "EastStar.InboxLobby",
+  "Description": "Sync claimed inbox credits in the multiplayer lobby.",
+  "Version": "1.0.0",
+  "LoadPriority": 2,
+  "RequiredOnClient": false,
+  "Scripts": [
+    {
+      "Path": "eaststar_inbox_lobby.nut",
+      "RunOn": "SERVER && MP && LOBBY",
+      "ServerCallback": { "After": "EastStarInboxLobby_Init" }
+    }
+  ]
+}

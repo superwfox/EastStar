@@ -14,14 +14,17 @@ using System.Threading;
 public sealed class EastStarDedicatedTui
 {
     private static readonly string[] ConfigKeys = { "low_tps_restart", "share_tps", "report", "ttdm_upload", "anticheat", "password_enabled",
-        "team_balance", "team_switch", "afk", "handling", "titan_limit", "warmup_bench", "spawn_protection", "vote_skip" };
+        "team_balance", "team_switch", "afk", "handling", "titan_limit", "warmup_bench", "spawn_protection", "vote_skip", "dynamic_titan_spawn" };
     private static readonly string[] ConfigLabels = { "低 TPS 自动重启", "向玩家分发 TPS", "对局举报", "上传 TTDM 对局", "反作弊", "启用密码",
-        "对局平衡", "自由换边", "挂机检测", "手感增强", "泰坦种类平衡", "暖服缓冲", "重生保护", "投票跳过地图" };
+        "对局平衡", "自由换边", "挂机检测", "手感增强", "泰坦种类平衡", "暖服缓冲", "重生保护", "投票跳过地图", "动态泰坦出生点（实验）" };
     private static readonly int[] ConfigOrder = Enumerable.Range(0, ConfigLabels.Length)
         .OrderByDescending(index => ConfigLabels[index].Length).ToArray();
     private static readonly string[] ConfigCommands = { "", "ns_eaststar_share_tps", "ns_eaststar_report", "ns_eaststar_ttdm_upload", "ns_eaststar_anticheat", "",
         "ns_eaststar_team_balance", "ns_eaststar_team_switch", "ns_eaststar_afk", "", "ns_eaststar_titan_limit", "ns_eaststar_warmup_bench",
-        "ns_eaststar_spawn_protection", "ns_eaststar_vote_skip" };
+        "ns_eaststar_spawn_protection", "ns_eaststar_vote_skip", "ns_dynspawn_enabled" };
+    private static readonly string[] ConfigMods = { "EastStar.LowTpsRestart", "EastStar.TpsBroadcast", "", "EastStar.TtdmRecorder",
+        "EastStar.AntiCheat", "", "EastStar.TeamBalance", "EastStar.TeamSwitch", "EastStar.AFK", "EastStar.Handling",
+        "EastStar.TitanLimit", "EastStar.WarmupBench", "EastStar.TitanLimit", "", "EastStar.DynamicTitanSpawn" };
     private const int VoteSkipOption = 13;
     private const string ModeInitializedSetting = "mode_initialized";
     private const string ModeSetting = "mode";
@@ -31,8 +34,9 @@ public sealed class EastStarDedicatedTui
     private const int PasswordCharacterLimit = 32;
     private const string PasswordCommand = "/password";
     private const string PasswordSetting = "password_dpapi";
-    private readonly bool[] config = { true, true, true, false, true, false, true, true, true, true, true, true, true, true };
-    private bool restartOnLowTps { get { return config[0]; } }
+    private readonly bool[] config = { true, true, true, false, true, false, true, true, true, true, true, true, true, true, false };
+    private HashSet<string> loadedServerMods;
+    private bool restartOnLowTps { get { return config[0] && loadedServerMods != null && loadedServerMods.Contains(ConfigMods[0]); } }
     private const string Protocol = "\u001eEASTSTAR-TUI\t";
     private const string ChatPrefix = "\uff1a";
     private const int ScrollbackLimit = 2500;
@@ -210,8 +214,12 @@ public sealed class EastStarDedicatedTui
             start.EnvironmentVariables["EASTSTAR_TUI_PASSWORD"] = passwordManaged ? PasswordMode(config[PasswordOption], passwordHex) : "legacy";
             start.EnvironmentVariables["EASTSTAR_TUI_HANDLING"] = ConfigValue(HandlingOption);
             start.Arguments += BuildModePoolStartupArgs();
+            loadedServerMods = null;
             active = stopping = restart = restartPending = restored = false;
             targetTps = 0;
+            engineCompletion = false;
+            completionRequest++;
+            completions = new string[0];
             commands = new string[0];
             status = IdleStatus;
             matchClock = NoMatchClock;
@@ -287,10 +295,23 @@ public sealed class EastStarDedicatedTui
                 continue;
             }
             string[] fields = line.Substring(Protocol.Length).Split('\t');
-            if (fields[0] == "commands" && fields.Length == 2)
+            if (fields[0] == "completion_ready")
+                engineCompletion = true;
+            else if (fields[0] == "complete" && fields.Length >= 2)
+            {
+                if (fields[1] == completionRequest.ToString())
+                    SetCompletions(fields.Skip(2).Concat(localMatches));
+            }
+            else if (fields[0] == "commands" && fields.Length == 2)
             {
                 commands = fields[1].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
                     .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+            }
+            else if (fields[0] == "server_mods")
+            {
+                loadedServerMods = new HashSet<string>(fields.Skip(1), StringComparer.Ordinal);
+                CancelDisabledRestart(stdin);
+                UpdateStatus();
             }
             else if (fields[0] == "idle")
             {
@@ -383,9 +404,27 @@ public sealed class EastStarDedicatedTui
         get { return "已检测到 " + mapModNamesText + "，内置 /mode、/skip 和投票跳图已停用。"; }
     }
 
+    private string MissingConfigMod(int option)
+    {
+        string mod = ConfigMods[option];
+        if (loadedServerMods == null || mod.Length == 0)
+            return "";
+        if (!loadedServerMods.Contains(mod))
+            return mod;
+        if (mod == "EastStar.TeamBalance" && !loadedServerMods.Contains("EastStar.TtdmMetrics"))
+            return "EastStar.TtdmMetrics";
+        return "";
+    }
+
     private void ToggleConfig(StreamWriter stdin)
     {
         int option = ConfigOrder[configSelection];
+        string missing = MissingConfigMod(option);
+        if (missing.Length > 0)
+        {
+            AddLine(missing + " 未加载，请启用对应 Mod 后重启专用服。");
+            return;
+        }
         bool enabled = !config[option];
         if (option == VoteSkipOption && hasMapManagementMod)
         {
@@ -407,12 +446,17 @@ public sealed class EastStarDedicatedTui
             AddLine("手感增强设置已保存，专用服重启后生效。");
         else if (ConfigCommands[option].Length > 0)
             Send(stdin, ConfigCommands[option] + " " + (enabled ? "1" : "0"));
+        CancelDisabledRestart(stdin);
+        UpdateStatus();
+    }
+
+    private void CancelDisabledRestart(StreamWriter stdin)
+    {
         if (!restartOnLowTps && restartPending && Send(stdin, Protocol + "restart_cancel"))
         {
             restartPending = false;
             AddLine("已取消本局后的自动重启。");
         }
-        UpdateStatus();
     }
 
     private bool SaveConfig(int changed, bool enabled, bool managePassword, string encrypted)
@@ -645,9 +689,10 @@ public sealed class EastStarDedicatedTui
         }
         if (key.Key == ConsoleKey.Tab && !passwordEditing)
         {
-            CompleteCommand((key.Modifiers & ConsoleModifiers.Shift) != 0);
+            CompleteCommand((key.Modifiers & ConsoleModifiers.Shift) != 0, stdin);
             return;
         }
+        completionRequest++;
         completions = new string[0];
         switch (key.Key)
         {
@@ -704,33 +749,84 @@ public sealed class EastStarDedicatedTui
         }
     }
 
-    private void CompleteCommand(bool backwards)
-    {
-        if (input.StartsWith(ChatPrefix, StringComparison.Ordinal))
-            return;
-        int firstSpace = input.IndexOf(' ');
-        int wordEnd = firstSpace < 0 ? input.Length : firstSpace;
-        if (caret > wordEnd)
-            return;
-        if (completions.Length == 0)
-        {
-            if (caret == 0)
-                return;
-            string prefix = input.Substring(0, caret);
-            IEnumerable<string> candidates = commands;
-            if (prefix.StartsWith("/", StringComparison.Ordinal))
-                candidates = new[] { "/config", "/mode", "/password", "/skip" }.Concat(commands);
-            completions = candidates.Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (completions.Length == 0)
-                return;
-            completionIndex = backwards ? completions.Length - 1 : 0;
-        }
-        else
-            completionIndex = (completionIndex + (backwards ? completions.Length - 1 : 1)) % completions.Length;
+    private bool engineCompletion;
+    private int completionRequest;
+    private string completionTail = "";
+    private bool reverseCompletion;
+    private string[] localMatches = new string[0];
 
-        string command = completions[completionIndex];
-        input = command + input.Substring(wordEnd);
-        caret = command.Length;
+    private IEnumerable<string> ArgumentChoices(string command, int position)
+    {
+        switch (command.ToLowerInvariant())
+        {
+            case "map": case "changelevel": case "changelevel2": case "map_background":
+                if (position == 1)
+                    return AllMaps.Select(m => m.Id).Concat(configuredMapPool).Concat(new[] { "mp_lobby" });
+                break;
+            case "playlist": case "mp_gamemode": case "ns_eaststar_mode":
+                if (position == 1) return modeChoices.Select(m => m.Id).Where(id => id != "none");
+                break;
+            case "help": case "find": case "toggle": case "incrementvar": case "cvarlist":
+                if (position == 1) return commands;
+                break;
+            case "bind":
+                if (position == 2) return commands;
+                break;
+        }
+        return new string[0];
+    }
+
+    private void CompleteCommand(bool backwards, StreamWriter stdin)
+    {
+        if (input.StartsWith(ChatPrefix, StringComparison.Ordinal) || caret == 0)
+            return;
+        if (completions.Length != 0)
+        {
+            completionIndex = (completionIndex + (backwards ? completions.Length - 1 : 1)) % completions.Length;
+            ApplyCompletion();
+            return;
+        }
+
+        string partial = input.Substring(0, caret);
+        int start = partial.LastIndexOf(' ') + 1;
+        string head = partial.Substring(0, start);
+        string[] words = head.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        string prefix = partial.Substring(start);
+        int end = input.IndexOf(' ', caret);
+        completionTail = end < 0 ? "" : input.Substring(end);
+        reverseCompletion = backwards;
+        IEnumerable<string> candidates = commands;
+        if (words.Length != 0)
+            candidates = ArgumentChoices(words[0], words.Length);
+        else if (prefix.StartsWith("/", StringComparison.Ordinal))
+            candidates = new[] { "/config", "/mode", "/password", "/skip" }.Concat(commands);
+        else if (prefix.Length == 0)
+            return;
+        localMatches = candidates.Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(name => head + name).ToArray();
+        int request = ++completionRequest;
+        if (engineCompletion && words.Length != 0 && !words[0].StartsWith("/", StringComparison.Ordinal)
+            && partial.Length < 128 && !partial.Any(char.IsControl)
+            && Send(stdin, Protocol + "complete\t" + request + "\t" + partial))
+            return;
+        SetCompletions(localMatches);
+    }
+
+    private void SetCompletions(IEnumerable<string> matches)
+    {
+        completions = matches.Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (completions.Length == 0) return;
+        completionIndex = reverseCompletion ? completions.Length - 1 : 0;
+        ApplyCompletion();
+    }
+
+    private void ApplyCompletion()
+    {
+        string value = completions[completionIndex];
+        input = value + completionTail;
+        caret = value.Length;
+        dirty = true;
     }
 
     private void Render(int width, int height, int top)
@@ -783,7 +879,9 @@ public sealed class EastStarDedicatedTui
                 int position = first + row;
                 int option = ConfigOrder[position];
                 string value = config[option] ? "开启" : "关闭";
-                if (option == VoteSkipOption && hasMapManagementMod)
+                if (MissingConfigMod(option).Length > 0)
+                    value = "未加载";
+                else if (option == VoteSkipOption && hasMapManagementMod)
                     value = "模组接管";
                 string state = Fit("[" + value + "]", configWidth);
                 int stateColumn = configWidth - Width(state);

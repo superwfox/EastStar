@@ -18,8 +18,19 @@ $required = @(
     'bin/x64_dedi/d3d11.dll',
     'R2Northstar/mods/Northstar.Client/mod.json',
     'R2Northstar/mods/Northstar.Custom/mod.json',
-    'R2Northstar/mods/Northstar.CustomServers/mod.json'
+    'R2Northstar/mods/Northstar.CustomServers/mod.json',
+    'R2Northstar/mods/Northstar.CustomServers/mod/scripts/vscripts/eaststar_server_fallbacks.nut',
+    'R2Northstar/mods/Northstar.Client/mod/scripts/vscripts/eaststar_team_switch_client.nut',
+    'R2Northstar/mods/Northstar.Custom/mod/scripts/vscripts/eaststar_scoreboard_tps.nut'
 )
+# Include only the shipped server mods and reject releases missing any of their payloads.
+$modsRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../mods')).ProviderPath
+foreach ($mod in Get-ChildItem -LiteralPath $modsRoot -Directory -Filter 'EastStar.*') {
+    foreach ($file in Get-ChildItem -LiteralPath $mod.FullName -Recurse -File) {
+        $required += 'R2Northstar/mods/' + $file.FullName.Substring($modsRoot.Length + 1).Replace('\', '/')
+    }
+}
+
 $entries = [ordered]@{}
 $source = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $ReleaseZip).ProviderPath)
 try {

@@ -1,0 +1,13 @@
+{
+  "Name": "EastStar.LowTpsRestart",
+  "Description": "Warn players and restart after match settlement when server TPS stays low.",
+  "Version": "1.0.0",
+  "LoadPriority": 2,
+  "RequiredOnClient": false,
+  "Scripts": [
+    {
+      "Path": "eaststar_dedicated_restart.nut",
+      "RunOn": "SERVER && MP"
+    }
+  ]
+}

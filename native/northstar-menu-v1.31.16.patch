@@ -2286,23 +2286,8 @@ index 62254d6..8fa7ce9 100644
  
  	void SetPort(const int iPort);
  
-diff --git a/mods/Northstar.CustomServers/mod.json b/mods/Northstar.CustomServers/mod.json
-index be1a2f3..e13cfbf 100644
---- a/mods/Northstar.CustomServers/mod.json
-+++ b/mods/Northstar.CustomServers/mod.json
-@@ -57,6 +57,10 @@
- 		}
- 	],
- 	"Scripts": [
-+		{
-+			"Path": "eaststar_dedicated_restart.nut",
-+			"RunOn": "SERVER && MP"
-+		},
- 		{
- 			"Path": "_custom_codecallbacks.gnut",
- 			"RunOn": "SERVER"
 diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
-index f981bb9..a1b758d 100644
+index f981bb9..7d2b465 100644
 --- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
 +++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
 @@ -429,6 +429,21 @@ void function GameStateEnter_Playing_Threaded()
@@ -2352,13 +2337,11 @@ index f981bb9..a1b758d 100644
  	foreach ( entity player in GetPlayerArray() )
  	{
  		player.FreezeControlsOnServer()
-@@ -779,6 +798,9 @@ void function GameStateEnter_Postmatch_Threaded()
+@@ -779,6 +798,7 @@ void function GameStateEnter_Postmatch_Threaded()
  {
  	wait GAME_POSTMATCH_LENGTH
  
 +	EastStarDedicated_WaitForRestartWarning()
-+	if ( !IsLobby() )
-+		NSEastStarRestartMatchSettled()
  	GameRules_EndMatch()
  }
  

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,27 +79,19 @@ if (verify) {
   for (const file of ['eaststar-balance-scan.h', 'eaststar-mod-warning.inl'])
     copyFileSync(join(root, 'native', file), join(target, 'launcher', 'primedev', 'mods', file));
   copyFileSync(join(root, 'native', 'eaststar-parties.inl'), join(target, 'launcher', 'primedev', 'scripts', 'client', 'eaststar-parties.inl'));
-  const serverConfigs = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'cfg', 'server');
-  copyFileSync(join(root, 'native', 'eaststar_handling.cfg'), join(serverConfigs, 'eaststar_handling.cfg'));
-  const serverScripts = join(target, 'mods', 'Northstar.CustomServers', 'mod', 'scripts', 'vscripts');
-  copyFileSync(join(root, 'native', 'eaststar_dedicated_restart.nut'), join(serverScripts, 'eaststar_dedicated_restart.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_ttdm_metrics.nut'), join(serverScripts, 'eaststar_ttdm_metrics.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_team_balance.nut'), join(serverScripts, 'eaststar_team_balance.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_team_switch.nut'), join(serverScripts, 'eaststar_team_switch.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_afk.nut'), join(serverScripts, 'eaststar_afk.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_titan_limit.nut'), join(serverScripts, 'eaststar_titan_limit.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_warmup_bench.nut'), join(serverScripts, 'eaststar_warmup_bench.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_map_pool.nut'), join(serverScripts, 'eaststar_map_pool.nut'));
-  copyFileSync(join(root, 'native', 'eaststar_inbox_lobby.nut'), join(serverScripts, 'eaststar_inbox_lobby.nut'));
-  const serverManifest = join(target, 'mods', 'Northstar.CustomServers', 'mod.json');
+  const serverModDir = join(target, 'mods', 'Northstar.CustomServers');
+  const serverScripts = join(serverModDir, 'mod', 'scripts', 'vscripts');
+  for (const file of ['eaststar_map_pool.nut', 'eaststar_server_fallbacks.nut']) {
+    copyFileSync(join(root, 'native', file), join(serverScripts, file));
+  }
+  const serverManifest = join(serverModDir, 'mod.json');
   const serverMod = JSON.parse(readFileSync(serverManifest, 'utf8'));
+  serverMod.Dependencies = {
+    ...serverMod.Dependencies,
+    HAS_EASTSTAR_LOW_TPS_RESTART: 'EastStar.LowTpsRestart',
+    HAS_EASTSTAR_ANTICHEAT: 'EastStar.AntiCheat'
+  };
   serverMod.ConVars.push(
-    { Name: 'ns_eaststar_team_balance', DefaultValue: '1' },
-    { Name: 'ns_eaststar_team_switch', DefaultValue: '1' },
-    { Name: 'ns_eaststar_afk', DefaultValue: '1' },
-    { Name: 'ns_eaststar_titan_limit', DefaultValue: '1' },
-    { Name: 'ns_eaststar_warmup_bench', DefaultValue: '1' },
-    { Name: 'ns_eaststar_spawn_protection', DefaultValue: '1' },
     { Name: 'ns_eaststar_mode', DefaultValue: '' },
     { Name: 'ns_eaststar_map_pool', DefaultValue: '' },
     { Name: 'ns_eaststar_map_pool_enabled', DefaultValue: '0' },
@@ -107,29 +99,11 @@ if (verify) {
     { Name: 'ns_eaststar_map_mod_active', DefaultValue: '0' }
   );
   serverMod.Scripts.push({
-    Path: 'eaststar_inbox_lobby.nut', RunOn: 'SERVER && MP && LOBBY',
-    ServerCallback: { After: 'EastStarInboxLobby_Init' }
-  });
-  serverMod.Scripts.push({ Path: 'eaststar_map_pool.nut', RunOn: '( CLIENT || SERVER ) && MP', ServerCallback: { After: 'EastStarMapPool_Init' } }, { Path: 'eaststar_ttdm_metrics.nut', RunOn: 'SERVER && MP && !LOBBY', ServerCallback: { After: 'EastStarMetrics_Init' } }, {
-    Path: 'eaststar_team_balance.nut',
-    RunOn: 'SERVER && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarBalance_Init' }
+    Path: 'eaststar_server_fallbacks.nut', RunOn: 'SERVER && MP'
   }, {
-    Path: 'eaststar_team_switch.nut',
-    RunOn: '( CLIENT || SERVER ) && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarSwitch_Init' }
-  }, {
-    Path: 'eaststar_afk.nut',
-    RunOn: 'SERVER && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarAfk_Init' }
-  }, {
-    Path: 'eaststar_titan_limit.nut',
-    RunOn: 'SERVER && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarTitanLimit_Init' }
-  }, {
-    Path: 'eaststar_warmup_bench.nut',
-    RunOn: 'SERVER && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarWarmup_Init' }
+    Path: 'eaststar_map_pool.nut',
+    RunOn: '( CLIENT || SERVER ) && MP',
+    ServerCallback: { After: 'EastStarMapPool_Init' }
   });
   writeFileSync(serverManifest, JSON.stringify(serverMod, null, '\t') + '\n');
   const vguiDir = join(target, 'mods', 'Northstar.Client', 'mod', 'materials', 'vgui');
@@ -142,8 +116,10 @@ if (verify) {
   copyFileSync(join(root, 'native', 'menu_eaststar_inbox.nut'), join(clientMod, 'scripts', 'vscripts', 'ui', 'menu_eaststar_inbox.nut'));
   copyFileSync(join(root, 'native', 'eaststar_friends.menu'), join(clientMod, 'resource', 'ui', 'menus', 'eaststar_friends.menu'));
   copyFileSync(join(root, 'native', 'menu_eaststar_friends.nut'), join(clientMod, 'scripts', 'vscripts', 'ui', 'menu_eaststar_friends.nut'));
+  copyFileSync(join(root, 'native', 'eaststar_team_switch_client.nut'), join(clientMod, 'scripts', 'vscripts', 'eaststar_team_switch_client.nut'));
   const clientManifest = join(target, 'mods', 'Northstar.Client', 'mod.json');
   const client = JSON.parse(readFileSync(clientManifest, 'utf8'));
+  client.Scripts.push({ Path: 'eaststar_team_switch_client.nut', RunOn: 'CLIENT && MP && !LOBBY' });
   client.Scripts.push({ Path: 'ui/menu_eaststar_friends.nut', RunOn: 'UI' });
   client.Scripts.push({ Path: 'ui/menu_eaststar_inbox.nut', RunOn: 'UI' });
   writeFileSync(clientManifest, JSON.stringify(client, null, '\t') + '\n');
@@ -151,11 +127,8 @@ if (verify) {
   const customManifest = join(customMod, 'mod.json');
   const custom = JSON.parse(readFileSync(customManifest, 'utf8'));
   custom.ConVars.push(
-    { Name: 'ns_eaststar_share_tps', DefaultValue: '1' },
     { Name: 'ns_eaststar_show_tps', DefaultValue: '1', Flags: 'ARCHIVE_PLAYERPROFILE' },
-    { Name: 'ns_eaststar_report', DefaultValue: '1' },
-    { Name: 'ns_eaststar_anticheat', DefaultValue: '1' },
-    { Name: 'ns_eaststar_ttdm_upload', DefaultValue: '0' }
+    { Name: 'ns_eaststar_report', DefaultValue: '1' }
   );
   custom.Scripts.push({
     Path: 'eaststar_commend.nut',
@@ -164,36 +137,39 @@ if (verify) {
     ServerCallback: { After: 'EastStarCommendServer_Init' }
   }, {
     Path: 'eaststar_scoreboard_tps.nut',
-    RunOn: '( CLIENT || SERVER ) && MP && !LOBBY',
-    ClientCallback: { After: 'EastStarTpsClient_Init' },
-    ServerCallback: { After: 'EastStarTpsServer_Init' }
+    RunOn: 'CLIENT && MP && !LOBBY',
+    ClientCallback: { After: 'EastStarTpsClient_Init' }
   }, {
     Path: 'eaststar_player_report.nut',
     RunOn: '( CLIENT || SERVER ) && MP && !LOBBY',
     ServerCallback: { After: 'EastStarReport_Init' }
-  }, {
-    Path: 'eaststar_ttdm_recorder.nut',
-    RunOn: 'SERVER && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarTtdm_Init' }
-  }, {
-    Path: 'eaststar_anticheat.nut',
-    RunOn: 'SERVER && MP && !LOBBY',
-    ServerCallback: { After: 'EastStarAim_Init' }
   });
   writeFileSync(customManifest, JSON.stringify(custom, null, '\t') + '\n');
-  for (const file of ['eaststar_commend.nut', 'eaststar_scoreboard_tps.nut', 'eaststar_player_report.nut', 'eaststar_ttdm_recorder.nut', 'eaststar_anticheat.nut']) {
+  for (const file of ['eaststar_commend.nut', 'eaststar_scoreboard_tps.nut', 'eaststar_player_report.nut']) {
     copyFileSync(join(root, 'native', file), join(customMod, 'mod', 'scripts', 'vscripts', file));
   }
   const scoreboard = join(customMod, 'keyvalues', 'resource', 'ui');
   mkdirSync(scoreboard, { recursive: true });
   copyFileSync(join(root, 'native', 'eaststar_scoreboard_tps.res'), join(scoreboard, 'hudscoreboard.res'));
+  const serverMods = readdirSync(join(root, 'mods'), { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith('EastStar.'))
+    .map(entry => entry.name).sort();
+  for (const name of serverMods) {
+    const source = join(root, 'mods', name);
+    const manifest = JSON.parse(readFileSync(join(source, 'mod.json'), 'utf8'));
+    if (!/^EastStar\.[A-Za-z0-9]+$/.test(name) || manifest.Name !== name || manifest.RequiredOnClient !== false) {
+      throw new Error('Invalid server mod: ' + name);
+    }
+    cpSync(source, join(target, 'mods', name), { recursive: true });
+  }
   const simplified = 'EastStar.SimplifiedChinese';
   cpSync(join(root, 'native', simplified), join(target, 'mods', simplified), { recursive: true });
   const modsBuild = join(target, 'nix', 'mods.nix');
   const modsSource = readFileSync(modsBuild, 'utf8');
   const modInput = '      ../mods/Northstar.Client';
   if (!modsSource.includes(modInput)) throw new Error('Northstar mod package inputs changed');
-  writeFileSync(modsBuild, modsSource.replace(modInput, `${modInput}\n      ../mods/${simplified}`));
+  const modInputs = [simplified, ...serverMods].map(name => '      ../mods/' + name);
+  writeFileSync(modsBuild, modsSource.replace(modInput, [modInput, ...modInputs].join('\n')));
   copyFileSync(join(root, 'native', 'eaststar_client.ico'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.ico'));
   copyFileSync(join(root, 'native', 'eaststar_client.cpp'), join(target, 'launcher', 'primedev', 'primelauncher', 'eaststar_client.cpp'));
   for (const file of ['EastStarDedicatedServerStart.bat', 'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs',

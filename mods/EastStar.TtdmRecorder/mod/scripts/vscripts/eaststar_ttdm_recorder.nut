@@ -142,6 +142,7 @@ void function EastStarTtdm_Finish()
 	foreach ( entity player in GetPlayerArray() )
 		EastStarTtdm_Record( player, false )
 
+#if HAS_EASTSTAR_TTDM_METRICS
 	table<string, float> effDeathsByUid
 	bool attachMetrics = !file.att && EastStarMetrics_IsActive()
 	if ( attachMetrics )
@@ -149,30 +150,52 @@ void function EastStarTtdm_Finish()
 		foreach ( EastStarMetricsStrength entry in EastStarMetrics_ComputeStrengths() )
 			effDeathsByUid[entry.uid] <- entry.effectiveDeaths
 	}
+#endif
 
+	table<string, bool> seenNames
 	array<table> players
 	array<table> timelines
 	foreach ( string uid, EastStarTtdmTrack track in file.tracks )
 	{
-		table playerRow = { name = track.name, team = track.team, kills = track.kills, deaths = track.deaths, damage = track.score }
+		if ( track.name == "" )
+			continue
+		string lowerName = track.name.tolower()
+		if ( lowerName in seenNames )
+			continue
+		seenNames[lowerName] <- true
+
+		table playerRow = {
+			name = track.name,
+			team = track.team,
+			kills = minint( maxint( track.kills, 0 ), 1000000 ),
+			deaths = minint( maxint( track.deaths, 0 ), 1000000 ),
+			damage = minint( maxint( track.score, 0 ), 1000000 )
+		}
+#if HAS_EASTSTAR_TTDM_METRICS
 		if ( attachMetrics )
 		{
 			float eff = ( uid in effDeathsByUid ) ? effDeathsByUid[uid] : max( float( track.deaths ) + 1.0, 1.0 )
+			eff = max( eff, 1.0 )
 			playerRow.effective_deaths <- floor( eff * 10000.0 + 0.5 ) / 10000.0
 			playerRow.damage_breakdown <- EastStarMetrics_GetBreakdown( uid )
 		}
+#endif
 		players.append( playerRow )
 		if ( track.samples >= ( file.att ? 1440 : 900 ) && track.samples <= ( file.att ? 1800 : 1200 ) )
 			timelines.append( { player = track.name, timeline_hex = track.timeline } )
 	}
+
 	if ( timelines.len() > 0 )
 	{
 		NSEastStarUploadTtdmMatch( EncodeJSON( {
 			source_match_id = file.matchId,
 			mode = file.att ? "attdm" : "ttdm",
-			map = GetMapName(),
-			duration_seconds = int( Time() - file.startedAt ),
-			final_score = [ GameRules_GetTeamScore( TEAM_IMC ), GameRules_GetTeamScore( TEAM_MILITIA ) ],
+			map = GetMapName().tolower(),
+			duration_seconds = minint( maxint( int( Time() - file.startedAt ), 0 ), 1000000 ),
+			final_score = [
+				minint( maxint( GameRules_GetTeamScore( TEAM_IMC ), 0 ), 1000000 ),
+				minint( maxint( GameRules_GetTeamScore( TEAM_MILITIA ), 0 ), 1000000 )
+			],
 			players = players,
 			timelines = timelines
 		} ) )

@@ -30,13 +30,13 @@ index 1a2facd..827147a 100644
  	TitanDamage titanDamage
  	if ( entIsPlayer )
  	{
-+		int healthBeforeDamage = file.eastStarBalanceDamageCallback != null && entIsTitan && attackerIsPlayer ? ent.GetHealth() : 0
++		// PlayerTookDamage resolves shields before the engine deducts the remaining hit from health.
  		PlayerTookDamage( ent, damageInfo, attacker, inflictor, damageSourceId, titanDamage )
 +		if ( file.eastStarBalanceDamageCallback != null && entIsTitan && attackerIsPlayer && !( DamageInfo_GetCustomDamageType( damageInfo ) & DF_DOOMED_HEALTH_LOSS ) )
 +		{
-+			float remainingHealth = max( 0.0, ent.GetHealth() - max( 0.0, DamageInfo_GetDamage( damageInfo ) ) )
-+			float healthDamage = max( 0.0, healthBeforeDamage - remainingHealth )
-+			file.eastStarBalanceDamageCallback( attacker, ent, healthDamage + max( 0.0, float( titanDamage.shieldDamage ) ) )
++			float healthDamage = min( float( ent.GetHealth() ), max( 0.0, DamageInfo_GetDamage( damageInfo ) ) )
++			float shieldDamage = max( 0.0, float( titanDamage.shieldDamage ) )
++			file.eastStarBalanceDamageCallback( attacker, ent, healthDamage + shieldDamage )
 +		}
  		if ( DamageInfo_GetDamage( damageInfo ) == 0 && entIsTitan )
  		{

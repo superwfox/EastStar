@@ -1,16 +1,17 @@
 diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
 --- a/launcher/primedev/engine/hoststate.cpp
 +++ b/launcher/primedev/engine/hoststate.cpp
-@@ -12,6 +12,8 @@
+@@ -12,6 +12,9 @@
  #include "squirrel/squirrel.h"
  #include "plugins/pluginmanager.h"
  
++#include "mods/modmanager.h"
 +#include <cstdlib>
 +
  CHostState* g_pHostState;
  
  std::string sLastMode;
-@@ -41,6 +43,13 @@ void ServerStartingOrChangingMap()
+@@ -41,6 +44,21 @@ void ServerStartingOrChangingMap()
  		_Cmd_Exec_f(tempCommand, false, false);
  	}
  
@@ -18,8 +19,16 @@ diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/h
 +	if (EastStarGameServer() && strncmp(g_pHostState->m_levelName, "mp_", 3) == 0)
 +	{
 +		const char* handling = std::getenv("EASTSTAR_TUI_HANDLING");
-+		if (!handling || strcmp(handling, "0") != 0)
-+			Cbuf_AddText(Cbuf_GetCurrentPlayer(), "exec server/eaststar_handling", cmd_source_t::kCommandSrcCode);
++		if (g_pModManager && (!handling || strcmp(handling, "0") != 0))
++		{
++			// Upgraded installs may still have the old copy under Northstar.CustomServers.
++			for (const Mod& mod : g_pModManager->m_LoadedMods)
++				if (mod.m_bEnabled && mod.Name == "EastStar.Handling")
++				{
++					Cbuf_AddText(Cbuf_GetCurrentPlayer(), "exec server/eaststar_handling", cmd_source_t::kCommandSrcCode);
++					break;
++				}
++		}
 +	}
  	Cbuf_Execute(); // exec everything right now
  

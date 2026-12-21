@@ -149,6 +149,7 @@ export function createMaster(registry, starterData) {
       query(db, `INSERT INTO server_runs (server_id, boot_id, generation, address, port, name, description, map, playlist, max_players,
                password_hash, mods, started_at)
         SELECT ?, ?, generation, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM server_boots WHERE server_id = ? AND boot_id = ?
+          ${entry.type ? "AND EXISTS (SELECT 1 FROM server_applications WHERE id = server_boots.server_id AND status = 'approved')" : ''}
         ON CONFLICT (server_id) DO UPDATE SET boot_id = excluded.boot_id, generation = excluded.generation,
           address = excluded.address, port = excluded.port, name = excluded.name, description = excluded.description, map = excluded.map,
           playlist = excluded.playlist, max_players = excluded.max_players, password_hash = excluded.password_hash, mods = excluded.mods,

@@ -1,0 +1,17 @@
+{
+  "Name": "EastStar.TpsBroadcast",
+  "Description": "Broadcast server TPS to the scoreboard.",
+  "Version": "1.0.0",
+  "LoadPriority": 8,
+  "RequiredOnClient": false,
+  "ConVars": [
+    { "Name": "ns_eaststar_share_tps", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_tps_broadcast.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarTpsServer_Init" }
+    }
+  ]
+}

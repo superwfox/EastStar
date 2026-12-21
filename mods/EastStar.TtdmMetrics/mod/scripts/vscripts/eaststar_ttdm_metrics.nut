@@ -389,7 +389,7 @@ void function EastStarMetrics_OnDisconnect( entity player )
 
 void function EastStarMetrics_RecordDamage( entity attacker, entity victim, float damage )
 {
-	if ( !file.recording || file.hasFinalSnapshot || damage <= 0.0 || !IsValid( attacker ) || !IsValid( victim ) ||
+	if ( !file.recording || file.hasFinalSnapshot || !EastStarMetrics_IsActive() || damage <= 0.0 || !IsValid( attacker ) || !IsValid( victim ) ||
 		attacker == victim || attacker.GetTeam() == victim.GetTeam() )
 		return
 	int state = GetGameState()

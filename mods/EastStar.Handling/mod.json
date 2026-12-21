@@ -1,0 +1,7 @@
+{
+  "Name": "EastStar.Handling",
+  "Description": "Apply the server movement and playlist preset.",
+  "Version": "1.0.0",
+  "LoadPriority": 2,
+  "RequiredOnClient": false
+}

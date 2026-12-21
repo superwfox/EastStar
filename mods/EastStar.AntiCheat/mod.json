@@ -1,0 +1,17 @@
+{
+  "Name": "EastStar.AntiCheat",
+  "Description": "Monitor aim and attach evidence to player reports.",
+  "Version": "1.0.0",
+  "LoadPriority": 10,
+  "RequiredOnClient": false,
+  "ConVars": [
+    { "Name": "ns_eaststar_anticheat", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_anticheat.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarAim_Init" }
+    }
+  ]
+}

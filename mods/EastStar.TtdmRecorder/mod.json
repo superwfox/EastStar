@@ -1,0 +1,18 @@
+{
+  "Name": "EastStar.TtdmRecorder",
+  "Description": "Record and upload TTDM and Attrition match data.",
+  "Version": "1.0.0",
+  "LoadPriority": 9,
+  "RequiredOnClient": false,
+  "Dependencies": { "HAS_EASTSTAR_TTDM_METRICS": "EastStar.TtdmMetrics" },
+  "ConVars": [
+    { "Name": "ns_eaststar_ttdm_upload", "DefaultValue": "0" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_ttdm_recorder.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarTtdm_Init" }
+    }
+  ]
+}

@@ -2,7 +2,7 @@ global function EastStarTitanLimit_Init
 
 const int EASTSTAR_TITAN_TEAM_LIMIT = 2
 const float EASTSTAR_TITAN_LANDING_SECONDS = 15.0
-const float EASTSTAR_TITAN_LANDING_RADIUS_SQ = 16384.0
+const float EASTSTAR_TITAN_LANDING_RADIUS_SQ = 202500.0
 const int EASTSTAR_TITAN_ION_INDEX = 0 // First row in default_titan_loadouts.csv.
 
 struct EastStarTitanSelection
@@ -12,6 +12,7 @@ struct EastStarTitanSelection
 	int team
 	float landingUntil = 0.0
 	vector landing
+	bool protectionActive = false
 	bool pending = false
 	bool replacing = false
 	bool swappedAtLanding = false
@@ -24,7 +25,7 @@ struct
 
 void function EastStarTitanLimit_Init()
 {
-	if ( !NSIsDedicated() )
+	if ( !NSIsDedicated() || GameRules_GetGameMode() != "ttdm" )
 		return
 
 	EastStarTitan_SetSelectionCallback( EastStarTitanLimit_Select )
@@ -39,6 +40,25 @@ void function EastStarTitanLimit_Init()
 bool function EastStarTitanLimit_Enabled()
 {
 	return GetConVarBool( "ns_eaststar_enabled" ) && GetConVarBool( "ns_eaststar_titan_limit" )
+}
+
+bool function EastStarTitanLimit_SpawnProtectionEnabled()
+{
+	return GetConVarBool( "ns_eaststar_enabled" ) && GetConVarBool( "ns_eaststar_spawn_protection" )
+}
+
+void function EastStarTitanLimit_EndProtection( entity player, EastStarTitanSelection selection, string reason, bool isCombat )
+{
+	bool wasActive = selection.protectionActive
+	selection.landingUntil = 0.0
+	selection.protectionActive = false
+	if ( !wasActive || !IsValid( player ) || !IsAlive( player ) || !player.IsTitan() || !EastStarTitanLimit_SpawnProtectionEnabled() )
+		return
+
+	int r = 255
+	int g = isCombat ? 210 : 255
+	int b = isCombat ? 60 : 255
+	SendHudMessage( player, "落地无敌保护已取消（" + reason + "）", -1, 0.62, r, g, b, 255, 0.1, 1.5, 0.4 )
 }
 
 string function EastStarTitanLimit_RestrictedName( string titanClass )
@@ -73,7 +93,7 @@ bool function EastStarTitanLimit_HasSlot( entity player, string titanClass )
 
 void function EastStarTitanLimit_Connect( entity player )
 {
-	if ( player.IsBot() || GameRules_GetGameMode() != "ttdm" )
+	if ( player.IsBot() )
 		return
 
 	EastStarTitanSelection selection
@@ -148,7 +168,7 @@ bool function EastStarTitanLimit_InLandingWindow( entity player, EastStarTitanSe
 
 bool function EastStarTitanLimit_IsProtected( entity player )
 {
-	if ( !( player in file.players ) || !GetConVarBool( "ns_eaststar_enabled" ) || !GetConVarBool( "ns_eaststar_spawn_protection" ) )
+	if ( !( player in file.players ) || !EastStarTitanLimit_SpawnProtectionEnabled() )
 		return false
 
 	return EastStarTitanLimit_InLandingWindow( player, file.players[ player ] )
@@ -168,6 +188,7 @@ void function EastStarTitanLimit_Landed( entity player, entity titan )
 	selection.landingUntil = Time() + EASTSTAR_TITAN_LANDING_SECONDS
 	selection.pending = false
 	selection.swappedAtLanding = false
+	selection.protectionActive = EastStarTitanLimit_SpawnProtectionEnabled()
 	thread EastStarTitanLimit_WatchLanding( player, selection )
 }
 
@@ -178,15 +199,18 @@ void function EastStarTitanLimit_WatchLanding( entity player, EastStarTitanSelec
 	while ( selection.landingUntil == deadline && EastStarTitanLimit_InLandingWindow( player, selection ) )
 		WaitFrame()
 	if ( selection.landingUntil == deadline )
-		selection.landingUntil = 0.0
+	{
+		string reason = Time() >= deadline ? "已超时" : "离开落点"
+		EastStarTitanLimit_EndProtection( player, selection, reason, false )
+	}
 }
 
 void function EastStarTitanLimit_OnDamage( entity attacker, entity victim )
 {
 	if ( IsValid( attacker ) && attacker in file.players )
-		file.players[ attacker ].landingUntil = 0.0
+		EastStarTitanLimit_EndProtection( attacker, file.players[ attacker ], "已交火", true )
 	if ( victim in file.players )
-		file.players[ victim ].landingUntil = 0.0
+		EastStarTitanLimit_EndProtection( victim, file.players[ victim ], "已交火", true )
 }
 
 void function EastStarTitanLimit_Confirm( entity player )
@@ -207,7 +231,7 @@ void function EastStarTitanLimit_Confirm( entity player )
 		else if ( selection.team != player.GetTeam() )
 			reason = "已换队，请在下次重生时换机。"
 		else if ( DistanceSqr( player.GetOrigin(), selection.landing ) > EASTSTAR_TITAN_LANDING_RADIUS_SQ )
-			reason = "距落点超过 128 单位，无法立即换机。"
+			reason = "距落点超过 450 单位，无法立即换机。"
 		Chat_ServerPrivateMessage( player, reason, false )
 		return
 	}

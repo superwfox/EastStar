@@ -1,3 +1,4 @@
+#include "mods/modmanager.h"
 #include "server/serverchathooks.h"
 #include "squirrel/squirrel.h"
 #include <atomic>
@@ -130,6 +131,35 @@ void ReadTuiInput()
 	tuiInput.emplace_back("quit");
 }
 
+void CompleteTuiCommand(std::string_view request, bool active)
+{
+	const auto split = request.find('\t');
+	if (split == std::string_view::npos || split > 11)
+		return;
+	std::string result = "complete\t";
+	result.append(request.substr(0, split));
+	const std::string partial(request.substr(split + 1));
+	const auto space = partial.find(' ');
+	if (active && space != std::string::npos && space > 0 && partial.size() < COMMAND_COMPLETION_ITEM_LENGTH &&
+		partial.find_first_of(";\t\r\n") == std::string::npos)
+	{
+		auto* cmd = g_pCVar->FindCommand(partial.substr(0, space).c_str());
+		if (cmd && cmd->m_pCompletionCallback && !cmd->IsFlagSet(FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY))
+		{
+			char rows[COMMAND_COMPLETION_MAXITEMS][COMMAND_COMPLETION_ITEM_LENGTH] {};
+			const int count = cmd->m_pCompletionCallback(partial.c_str(), rows);
+			for (int i = 0; i < count && i < COMMAND_COMPLETION_MAXITEMS; ++i)
+			{
+				rows[i][COMMAND_COMPLETION_ITEM_LENGTH - 1] = '\0';
+				const std::string_view row(rows[i]);
+				if (!row.empty() && row.find_first_of("\t\r\n;") == std::string_view::npos)
+					result.append("\t").append(row);
+			}
+		}
+	}
+	WriteTuiRecord(result);
+}
+
 void DispatchTuiInput(bool active)
 {
 	std::deque<std::string> pending;
@@ -142,7 +172,9 @@ void DispatchTuiInput(bool active)
 		if (line.starts_with(tuiControl))
 		{
 			const auto command = std::string_view(line).substr(tuiControl.size());
-			if (command == "restart_arm")
+			if (command.starts_with("complete\t"))
+				CompleteTuiCommand(command.substr(9), active);
+			else if (command == "restart_arm")
 				tuiRestartArmed = true;
 			else if (command == "restart_cancel")
 			{
@@ -180,6 +212,26 @@ void DispatchTuiInput(bool active)
 	}
 }
 
+// Report what Northstar actually loaded, including version-specific enabledmods.json choices.
+void SendTuiServerMods()
+{
+	static std::string lastRecord;
+	std::string record = "server_mods";
+	if (g_pModManager)
+	{
+		for (const Mod& mod : g_pModManager->m_LoadedMods)
+		{
+			if (mod.m_bEnabled && mod.Name.starts_with("EastStar.") && mod.Name.find_first_of("\t\r\n") == std::string::npos)
+				record.append("\t").append(mod.Name);
+		}
+	}
+	if (record != lastRecord)
+	{
+		WriteTuiRecord(record);
+		lastRecord = record;
+	}
+}
+
 void PrintTuiCommands()
 {
 	std::string names;
@@ -194,6 +246,7 @@ void PrintTuiCommands()
 		}
 	}
 	delete iterator;
+	WriteTuiRecord("completion_ready");
 	WriteTuiRecord("commands\t" + names);
 }
 
@@ -250,6 +303,7 @@ void UpdateDedicatedTui(double now)
 		lastTick = tick;
 		lastBytes = bytes;
 		lastMap = presence->m_MapName;
+		SendTuiServerMods();
 		PrintTuiCommands();
 		WriteTuiRecord(fmt::format("password_state\t{}\t{}", ResolveTuiPassword(presence->m_Password).empty() ? 0 : 1,
 			*presence->m_Password ? 1 : 0));
@@ -269,6 +323,7 @@ void UpdateDedicatedTui(double now)
 	const double elapsed = now - lastSample;
 	if (elapsed < 2.0)
 		return;
+	SendTuiServerMods();
 	const auto* mode = g_pCVar->FindVar("mp_gamemode");
 	const auto* interval = g_pCVar->FindVar("base_tickinterval_mp");
 	const double tickInterval = interval ? interval->GetFloat() : 0;

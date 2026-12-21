@@ -1,0 +1,53 @@
+{
+  "Name": "EastStar.DynamicTitanSpawn",
+  "Description": "Experimental TTDM dynamic Titan respawns. Disabled by default.",
+  "Version": "1.0.0",
+  "LoadPriority": 5,
+  "RequiredOnClient": false,
+  "ConVars": [
+    {
+      "Name": "ns_dynspawn_enabled",
+      "DefaultValue": "0",
+      "HelpString": "Experimental TTDM dynamic Titan respawns (1 = enabled, 0 = disabled)."
+    },
+    {
+      "Name": "ns_dynspawn_enemy_search_radius",
+      "DefaultValue": "3000",
+      "HelpString": "Radius (units) around the selected friendly player to search for alive enemies."
+    },
+    {
+      "Name": "ns_dynspawn_weight_mode",
+      "DefaultValue": "inv",
+      "HelpString": "Distance weight function for enemy centroid: inv (1/max(d,100)), inv_sq (1/max(d,100)^2), linear (1 - d/R)."
+    },
+    {
+      "Name": "ns_dynspawn_enemy_safe_dist",
+      "DefaultValue": "800",
+      "HelpString": "Minimum horizontal/3D distance (units) from any alive enemy for a candidate spawn point."
+    },
+    {
+      "Name": "ns_dynspawn_min_clearance",
+      "DefaultValue": "500",
+      "HelpString": "Minimum vertical clearance (units) required above the ground for Titan drop."
+    },
+    {
+      "Name": "ns_dynspawn_reserve_radius",
+      "DefaultValue": "300",
+      "HelpString": "Minimum distance (units) between concurrent reserved dynamic Titan spawn points."
+    },
+    {
+      "Name": "ns_dynspawn_reserve_duration",
+      "DefaultValue": "5.0",
+      "HelpString": "Seconds to keep a dynamic Titan spawn point reserved against concurrent respawns."
+    }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_dynamic_titan_spawn.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": {
+        "After": "EastStarDynSpawn_Init"
+      }
+    }
+  ]
+}

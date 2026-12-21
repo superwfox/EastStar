@@ -8,6 +8,32 @@ EastStar 是基于 Northstar 的《泰坦陨落 2》社区项目。玩家可以�
 
 ## 中国地区镜像 ：[CNB 最新版 ZIP](https://cnb.cool/EastStarCNB/EastStar/-/releases/latest/download/EastStar.release.zip)
 
+### 专用服 Mod
+
+[mods/](mods/) 下的 13 个 Mod 随完整发行包、Slim 和专服升级包安装到 `R2Northstar/mods/`。玩家无需单独安装这些 Mod。旧服首次更新请关服后覆盖完整的专服升级包，确保启动器、Northstar.dll 和基础 Mod 一起更新。单独复制新目录到旧版会保留旧的脚本注册。
+
+| Mod | 功能 |
+| --- | --- |
+| `EastStar.TeamSwitch` | 聊天换队与满房调队。控制台 `!switch` 仍由客户端转发。 |
+| `EastStar.TeamBalance` | 按上一局泰坦争斗的贡献分配队伍。 |
+| `EastStar.TtdmMetrics` | 提供泰坦争斗统计。禁用后，跨局平衡和泰坦争斗满房调队停用，对局记录省略详细伤害统计。 |
+| `EastStar.TtdmRecorder` | 记录和上传对局。 |
+| `EastStar.LowTpsRestart` | 低 TPS 时通知玩家，等待本局结算后由启动器重启。 |
+| `EastStar.TpsBroadcast` | 向记分板分发 TPS。停发后客户端恢复只显示 Ping。 |
+| `EastStar.AFK` | 挂机提醒和移出。 |
+| `EastStar.AntiCheat` | 反作弊与举报证据关联。禁用后仍可举报。 |
+| `EastStar.TitanLimit` | 仅泰坦争斗。落地后 15 秒内、距落点 450 单位以内可下蹲确认换机一次。交火、离开落点或超时会结束换机窗口和重生保护。 |
+| `EastStar.WarmupBench` | 仅泰坦争斗对局中生效。参战人数为至少 3 人的奇数时，人数较多一队最后加入的玩家与其他真人玩家之间每次伤害固定为 1 点，配平后恢复。 |
+| `EastStar.DynamicTitanSpawn` | 仅泰坦争斗，默认关闭。在 /config 开启「动态泰坦出生点（实验）」后，重生时尝试在队友附近选取安全落点。开局或找不到安全位置时沿用原出生点。 |
+| `EastStar.Handling` | 加载手感增强配置。 |
+| `EastStar.InboxLobby` | 在多人大厅同步已领取的嘉奖点数。 |
+
+专服控制台在光标处按 `Tab` 正向补全，`Shift+Tab` 反向切换。输入 `map mp_a` 可补全到 `mp_angel_city`。地图、模式和部分引用命令名的参数有本地候选，其他参数取决于命令是否提供引擎补全回调。补全不会执行命令。
+
+服主登录官网后，可在「我要开服」自己的已认证记录中选择「删除服务器」。请先关服，确保玩家存档完成。确认后服务器下架、原开服码失效，历史对局保留。重新开服需重新申请。
+
+日常开关沿用 `/config`。要停用整个 Mod，关服后在 `R2Northstar/enabledmods.json` 中把对应名称下的当前版本设为 `false`，再启动专服。未加载的 Mod 不会因已保存的开关而启用。低 TPS 自动重启和 TPS 分发可以分别停用。
+
 ### 上游与许可证
 
 EastStar 基于 [Northstar](https://github.com/R2Northstar/Northstar)，初始玩家存档来自 [Atlas](https://github.com/R2Northstar/Atlas)。[Northstar 许可证](src/upstream/LICENSE-Northstar.txt) · [Atlas 许可证](src/upstream/LICENSE-Atlas.txt)

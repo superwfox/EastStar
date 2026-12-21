@@ -7,6 +7,7 @@ on:
       - '.gitattributes'
       - '.github/workflows/package.yml'
       - 'native/**'
+      - 'mods/**'
       - 'package.json'
       - 'scripts/EastStarDedicatedServerStart.*'
       - 'scripts/package-dedicated-upgrade.ps1'
@@ -55,7 +56,7 @@ jobs:
         uses: nix-community/cache-nix-action@v7
         continue-on-error: true
         with:
-          primary-key: eaststar-nix-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'scripts/prepare-upstream.mjs', 'scripts/EastStarDedicatedServerStart.*', 'scripts/prepare-dedicated.ps1', 'scripts/sweep.*', '.upstream/v1.31.16/flake.lock', '.github/workflows/package.yml') }}
+          primary-key: eaststar-nix-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'mods/**', 'scripts/prepare-upstream.mjs', 'scripts/EastStarDedicatedServerStart.*', 'scripts/prepare-dedicated.ps1', 'scripts/sweep.*', '.upstream/v1.31.16/flake.lock', '.github/workflows/package.yml') }}
           restore-prefixes-first-match: eaststar-nix-v1-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 8G
 

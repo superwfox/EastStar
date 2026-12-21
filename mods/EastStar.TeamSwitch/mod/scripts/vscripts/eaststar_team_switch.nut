@@ -1,21 +1,5 @@
-#if CLIENT
-global function EastStarSwitch_Send
-#endif
-
-#if SERVER
 global function EastStarSwitch_Init
-#endif
 
-#if CLIENT
-void function EastStarSwitch_Send()
-{
-	entity player = GetLocalClientPlayer()
-	if ( IsValid( player ) && GetConVarBool( "ns_eaststar_enabled" ) )
-		player.ClientCommand( "changeteam" )
-}
-#endif
-
-#if SERVER
 const float EASTSTAR_SWITCH_TTDM_WARMUP = 180.0
 const float EASTSTAR_SWITCH_TTDM_COOLDOWN = 180.0
 const int EASTSTAR_SWITCH_TTDM_MIN_DAMAGE = 2000
@@ -63,8 +47,18 @@ void function EastStarSwitch_Remind()
 	}
 	if ( GetConVarBool( "ns_eaststar_enabled" ) && GetConVarBool( "ns_eaststar_team_switch" ) &&
 		GetConVarBool( "ns_allow_team_change" ) && EastStarSwitch_ModeAllowed() )
-		Chat_ServerBroadcast( isTtdm ? "!switch 换边，满房时按分差和相对强度调队。"
-			: "!switch 换边，满房时与对面一人互换。" )
+	{
+		string hint = "!switch 换边，满房时与对面一人互换。"
+		if ( isTtdm )
+		{
+			#if HAS_EASTSTAR_TTDM_METRICS
+				hint = "!switch 换边，满房时按分差和相对强度调队。"
+			#else
+				hint = "!switch 换边，仅限房间未满时。"
+			#endif
+		}
+		Chat_ServerBroadcast( hint )
+	}
 }
 
 ClServer_MessageStruct function EastStarSwitch_Chat( ClServer_MessageStruct message )
@@ -268,6 +262,7 @@ array<int> function EastStarSwitch_SelectTtdmPairs( int gap, int capacity,
 
 void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 {
+#if HAS_EASTSTAR_TTDM_METRICS
 	float now = Time()
 	if ( file.ttdmStartedAt < 0.0 || now < file.ttdmStartedAt + EASTSTAR_SWITCH_TTDM_WARMUP )
 	{
@@ -317,5 +312,7 @@ void function EastStarSwitch_RebalanceTtdm( entity requester, int capacity )
 		Chat_ServerPrivateMessage( right.player, "你已与对面的 " + left.player.GetPlayerName() + " 交换队伍。", false )
 	}
 	Chat_ServerBroadcast( format( "双方比分相差 %d 分，已按相对强度交换 %d 对玩家。", gap, selected.len() ) )
-}
+#else
+	Chat_ServerPrivateMessage( requester, "未加载对局统计，满房时无法调队。", false )
 #endif
+}

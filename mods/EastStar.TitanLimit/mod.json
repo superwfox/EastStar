@@ -1,0 +1,18 @@
+{
+  "Name": "EastStar.TitanLimit",
+  "Description": "TTDM only: manage Titan limits, landing swaps and spawn protection.",
+  "Version": "1.0.0",
+  "LoadPriority": 6,
+  "RequiredOnClient": false,
+  "ConVars": [
+    { "Name": "ns_eaststar_titan_limit", "DefaultValue": "1" },
+    { "Name": "ns_eaststar_spawn_protection", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_titan_limit.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarTitanLimit_Init" }
+    }
+  ]
+}

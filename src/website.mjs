@@ -297,6 +297,30 @@ export function createWebsite(catalog) {
         scheduleRegistryIssue(env, ctx, id);
         return response;
       }
+      if (group === 'applications' && !action && method === 'DELETE') {
+        if (catalog.has(id)) fail(404, 'missing');
+        const revision = revisionOf(await siteRequestBody(request));
+        const owned = "id = ? AND github_id = ? AND status = 'approved' AND revision = ?";
+        const scope = [id, user.githubId, revision];
+        const timestamp = now();
+        const [, , removed] = await db.batch([
+          query(db, `UPDATE server_runs SET stopped_at = ? WHERE stopped_at IS NULL
+            AND server_id IN (SELECT id FROM server_applications WHERE ${owned})`, timestamp, ...scope),
+          query(db, `UPDATE joins SET state = 'closed', expires = ? WHERE state IN ('pending','preparing','ready','active')
+            AND server_id IN (SELECT id FROM server_applications WHERE ${owned})`, timestamp, ...scope),
+          query(db, `DELETE FROM server_applications WHERE ${owned}`, ...scope)
+        ]);
+        if (!removed.meta.changes) fail(409, 'conflict');
+        try { await serverHubStub(env)?.disconnectServer(id); }
+        catch { console.warn('Unable to disconnect removed server', id); }
+        if (typeof caches !== 'undefined') {
+          const purge = caches.default.delete(new Request(new URL('/api/site/servers', url.origin))).catch(() => false);
+          if (ctx?.waitUntil) ctx.waitUntil(purge);
+          else await purge;
+        }
+        scheduleRegistryIssue(env, ctx, id);
+        return json({ success: true });
+      }
       if (group === 'applications' && !action && method === 'PATCH') {
         return await updateApplication(db, catalog, user, id, await siteRequestBody(request));
       }

@@ -1,0 +1,17 @@
+{
+  "Name": "EastStar.AFK",
+  "Description": "Warn and remove inactive players.",
+  "Version": "1.0.0",
+  "LoadPriority": 5,
+  "RequiredOnClient": false,
+  "ConVars": [
+    { "Name": "ns_eaststar_afk", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_afk.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarAfk_Init" }
+    }
+  ]
+}

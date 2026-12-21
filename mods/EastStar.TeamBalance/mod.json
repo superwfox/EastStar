@@ -1,0 +1,18 @@
+{
+  "Name": "EastStar.TeamBalance",
+  "Description": "Balance TTDM teams using the previous match's scores.",
+  "Version": "1.0.0",
+  "LoadPriority": 3,
+  "RequiredOnClient": false,
+  "Dependencies": { "HAS_EASTSTAR_TTDM_METRICS": "EastStar.TtdmMetrics" },
+  "ConVars": [
+    { "Name": "ns_eaststar_team_balance", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_team_balance.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarBalance_Init" }
+    }
+  ]
+}

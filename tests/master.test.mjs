@@ -702,6 +702,20 @@ test('registry issues close after review or permanent application withdrawal', a
   assert.equal(db.sqlite.prepare('SELECT application_id FROM registry_issue_notifications WHERE application_id = ?').get(pending.id), undefined);
   assert.equal(requests.at(-1).url, `${issuesApi}/25`);
   assert.equal(requests.at(-1).body, '{"state":"closed"}');
+
+  const path = 'applications/' + application.id;
+  const remove = (token, revision) => request(path, token, 'DELETE', { revision });
+  db.sqlite.prepare("INSERT INTO server_runs (server_id,boot_id,address,port,generation,name,description,map,playlist,max_players,password_hash,mods,started_at) VALUES (?, ?, '1.1.1.1',37015,1,'Test','','mp_angel_city','ttdm',12,'','[]',?)")
+    .run(application.id, 'b'.repeat(32), now());
+  assert.equal((await remove(other, 3)).status, 409);
+  assert.equal((await remove(applicant, 2)).status, 409);
+  assert.equal(db.sqlite.prepare('SELECT stopped_at FROM server_runs').get().stopped_at, null);
+  assert.equal((await request(path + '/key', applicant, 'POST')).status, 200);
+  assert.equal((await remove(applicant, 3)).status, 200);
+  assert.ok(db.sqlite.prepare('SELECT stopped_at FROM server_runs').get().stopped_at);
+  assert.equal((await request(path + '/key', applicant, 'POST')).status, 404);
+  assert.equal((await remove(applicant, 3)).status, 409);
+  await flush();
 });
 
 test('friend status requires login and exposes only live, public run details', async t => {

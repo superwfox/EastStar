@@ -93,16 +93,17 @@ diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype
 index a1853fc..cdef9b3 100644
 --- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype_mp.gnut
 +++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_base_gametype_mp.gnut
-@@ -8,6 +8,8 @@ global function CodeCallback_OnPlayerKilled
+@@ -8,6 +8,9 @@ global function CodeCallback_OnPlayerKilled
  global function DecideRespawnPlayer
  global function RespawnAsPilot
  global function RespawnAsTitan
++global function EastStarTitan_SetFallbackSpawnPointCallback
 +global function EastStarTitan_SetSpawnCallback
 +global function EastStarTitan_ReplaceAtLanding
  global function TryGameModeAnnouncement
  
  global function SetKillcamsEnabled
-@@ -16,6 +18,7 @@ global function SetPlayerDeathsHidden
+@@ -16,6 +19,7 @@ global function SetPlayerDeathsHidden
  global function TrackTitanDamageInPlayerGameStat
  
  global function ShouldEntTakeDamage_SPMP
@@ -110,7 +111,7 @@ index a1853fc..cdef9b3 100644
  global function GetTitanBuildTime
  global function TitanPlayerHotDropsIntoLevel
  global function SetGamemodeAllowsTeamSwitch
-@@ -37,6 +40,8 @@ struct
+@@ -37,6 +41,8 @@ struct
  	table<entity, float> playerChangeTeamTimeBuffer
  	bool gamemodeTeamSwitchEnabled = true
  	bool functionref( entity, bool ) eastStarSwitchRequestCallback
@@ -119,7 +120,7 @@ index a1853fc..cdef9b3 100644
  } file
  
  void function BaseGametype_Init_MPSP()
-@@ -190,7 +195,7 @@ void function CodeCallback_OnClientConnectionCompleted( entity player )
+@@ -190,7 +196,7 @@ void function CodeCallback_OnClientConnectionCompleted( entity player )
  
  	svGlobal.levelEnt.Signal( "PlayerDidSpawn", { player = player } )
  
@@ -128,7 +129,7 @@ index a1853fc..cdef9b3 100644
  	{
  		if ( IsPrivateMatchSpectator( player ) )
  		{
-@@ -514,7 +519,7 @@ void function DecideRespawnPlayer( entity player )
+@@ -514,7 +520,7 @@ void function DecideRespawnPlayer( entity player )
  void function RespawnAsPilot( entity player )
  {
  	// respawn crash exploit hotfix
@@ -137,7 +138,7 @@ index a1853fc..cdef9b3 100644
  		return
  
  	player.RespawnPlayer( FindSpawnPoint( player, false, ( ShouldStartSpawn( player ) || Flag( "ForceStartSpawn" ) ) && !IsFFAGame() ) )
-@@ -523,7 +528,7 @@ void function RespawnAsPilot( entity player )
+@@ -523,7 +529,7 @@ void function RespawnAsPilot( entity player )
  void function RespawnAsTitan( entity player, bool manualPosition = false )
  {
  	// respawn crash exploit hotfix
@@ -146,7 +147,7 @@ index a1853fc..cdef9b3 100644
  		return
  
  	player.Signal( "PlayerRespawnStarted" )
-@@ -535,6 +540,8 @@ void function RespawnAsTitan( entity player, bool manualPosition = false )
+@@ -535,6 +541,8 @@ void function RespawnAsTitan( entity player, bool manualPosition = false )
  		spawnpoint = file.recalculateRespawnAsTitanStartPointCallback( player, spawnpoint )
  
  	TitanLoadoutDef titanLoadout = GetTitanLoadoutForPlayer( player )
@@ -155,43 +156,89 @@ index a1853fc..cdef9b3 100644
  
  	asset model = GetPlayerSettingsAssetForClassName( titanLoadout.setFile, "bodymodel" )
  	Attachment warpAttach = GetAttachmentAtTimeFromModel( model, "at_hotdrop_01", "offset", spawnpoint.GetOrigin(), spawnpoint.GetAngles(), 0 )
-@@ -620,6 +627,35 @@ void function RespawnAsTitan( entity player, bool manualPosition = false )
+@@ -620,6 +628,81 @@ void function RespawnAsTitan( entity player, bool manualPosition = false )
   ██████     ██    ██ ███████ ██    ██       ██
  */
  
++void function EastStarTitan_SetFallbackSpawnPointCallback( entity functionref( entity, entity ) callback )
++{
++	if ( file.recalculateRespawnAsTitanStartPointCallback == null )
++		SetRecalculateRespawnAsTitanStartPointCallback( callback )
++}
++
 +void function EastStarTitan_SetSpawnCallback( TitanLoadoutDef functionref( entity, TitanLoadoutDef ) callback )
 +{
 +	file.eastStarTitanSpawnCallback = callback
 +}
 +
-+bool function EastStarTitan_ReplaceAtLanding( entity player, TitanLoadoutDef loadout )
++bool function EastStarTitan_CanTransfer( entity titan )
 +{
-+	if ( !IsAlive( player ) || !player.IsTitan() || !IsValid( player.GetTitanSoul() ) || IsValid( player.GetParent() ) )
++	if ( !IsValid( titan ) || titan.IsMarkedForDeletion() || !IsAlive( titan ) || !titan.IsTitan() )
 +		return false
 +
++	entity soul = titan.GetTitanSoul()
++	if ( !IsValid( soul ) || soul.IsMarkedForDeletion() || soul.GetTitan() != titan || soul.soul.batteryContainerBeingUsed )
++		return false
++
++	entity panel = soul.soul.batteryContainer
++	return IsValid( panel ) && !panel.IsMarkedForDeletion() && panel.GetParent() == titan
++}
++
++void function EastStarTitan_RemoveShell( entity titan )
++{
++	if ( IsValid( titan ) && !titan.IsMarkedForDeletion() )
++		titan.Destroy()
++}
++
++bool function EastStarTitan_ReplaceAtLanding( entity player, TitanLoadoutDef loadout )
++{
++	if ( !EastStarTitan_CanTransfer( player ) || IsValid( player.GetParent() ) )
++		return false
++
++	// Spawn the empty shell first. Neither the shell nor its future children
++	// should be destroyed while the new Titan's settings are being applied.
++	entity oldTitan = CreateAutoTitanForPlayer_ForTitanBecomesPilot( player )
++	DispatchSpawn( oldTitan )
 +	entity newTitan = CreateAutoTitanForPlayer_FromTitanLoadout( player, loadout, player.GetOrigin(), player.GetAngles() )
 +	DispatchSpawn( newTitan )
-+	if ( !IsValid( newTitan.GetTitanSoul() ) || !IsValid( newTitan.GetTitanSoul().soul.batteryContainer ) )
++	if ( !IsValid( oldTitan ) || oldTitan.IsMarkedForDeletion() || !IsAlive( oldTitan )
++		|| !EastStarTitan_CanTransfer( player ) || !EastStarTitan_CanTransfer( newTitan ) )
 +	{
 +		player.SetPetTitan( null )
-+		newTitan.Destroy()
++		EastStarTitan_RemoveShell( newTitan )
++		EastStarTitan_RemoveShell( oldTitan )
 +		return false
 +	}
 +
-+	// Use the normal disembark/embark lifecycle without counting a death or awarding another Titanfall.
-+	entity oldTitan = CreateAutoTitanForPlayer_ForTitanBecomesPilot( player )
-+	DispatchSpawn( oldTitan )
++	// Disembarking runs callbacks and transfers children. Recheck before embark.
 +	TitanBecomesPilot( player, oldTitan )
-+	oldTitan.Destroy()
-+	PilotBecomesTitan( player, newTitan )
-+	newTitan.Destroy()
-+	return true
++	if ( EastStarTitan_CanTransfer( newTitan ) )
++	{
++		entity newSoul = newTitan.GetTitanSoul()
++		PilotBecomesTitan( player, newTitan )
++		if ( player.IsTitan() && player.GetTitanSoul() == newSoul )
++		{
++			EastStarTitan_RemoveShell( newTitan )
++			EastStarTitan_RemoveShell( oldTitan )
++			return true
++		}
++	}
++
++	// Never hand a pending-deletion battery panel to UpdateTitanPanel.
++	if ( !player.IsTitan() && EastStarTitan_CanTransfer( oldTitan ) )
++	{
++		PilotBecomesTitan( player, oldTitan )
++		if ( player.IsTitan() )
++			EastStarTitan_RemoveShell( oldTitan )
++	}
++	EastStarTitan_RemoveShell( newTitan )
++	return false
 +}
 +
  void function TryGameModeAnnouncement( entity player ) // only putting this here because it's here in gametype_sp lol
  {
  	Remote_CallFunction_NonReplay( player, "ServerCallback_GameModeAnnouncement" )
-@@ -751,8 +787,16 @@ bool function ClientCommandCallbackChangeTeam( entity player, array<string> args
+@@ -751,8 +834,16 @@ bool function ClientCommandCallbackChangeTeam( entity player, array<string> args
  
  // stuff to change later
  
@@ -241,8 +288,8 @@ index 827147a..074851a 100644
  {
  	file.ShouldGiveTimerCreditGameModeRules = ShouldGiveTimerCredit_Default
 @@ -340,6 +347,8 @@ void function CodeCallback_DamagePlayerOrNPC( entity ent, var damageInfo )
- 			float healthDamage = max( 0.0, healthBeforeDamage - remainingHealth )
- 			file.eastStarBalanceDamageCallback( attacker, ent, healthDamage + max( 0.0, float( titanDamage.shieldDamage ) ) )
+ 			float shieldDamage = max( 0.0, float( titanDamage.shieldDamage ) )
+ 			file.eastStarBalanceDamageCallback( attacker, ent, healthDamage + shieldDamage )
  		}
 +		if ( file.eastStarTitanDamageCallback != null && ( DamageInfo_GetDamage( damageInfo ) > 0 || titanDamage.shieldDamage > 0 ) )
 +			file.eastStarTitanDamageCallback( attacker, ent )
@@ -282,7 +329,7 @@ index 8d31e87..78f459f 100644
  	TryGameModeAnnouncement( player )
  }
 diff --git a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
-index a1b758d..7e57495 100644
+index 7d2b465..0f0ef63 100644
 --- a/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
 +++ b/mods/Northstar.CustomServers/mod/scripts/vscripts/mp/_gamestate_mp.nut
 @@ -320,6 +320,6 @@ void function WaitForPlayers()

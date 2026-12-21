@@ -22,4 +22,5 @@ void function EastStarDedicated_WaitForRestartWarning()
 	EastStarDedicated_WarnRestart()
 	while ( NSEastStarRestartWaitingForWarning() )
 		WaitFrame()
+	NSEastStarRestartMatchSettled()
 }

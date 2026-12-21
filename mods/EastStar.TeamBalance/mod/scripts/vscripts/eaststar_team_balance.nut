@@ -1,5 +1,6 @@
 global function EastStarBalance_Init
 
+#if HAS_EASTSTAR_TTDM_METRICS
 struct EastStarBalanceRank
 {
 	string uid
@@ -124,3 +125,10 @@ void function EastStarBalance_Finish()
 		serialized += rank.uid + " "
 	NSEastStarSwapBalanceRanks( serialized )
 }
+#else
+void function EastStarBalance_Init()
+{
+	if ( NSIsDedicated() )
+		printt( "EastStar.TeamBalance requires EastStar.TtdmMetrics." )
+}
+#endif

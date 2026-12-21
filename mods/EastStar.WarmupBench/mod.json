@@ -1,0 +1,17 @@
+{
+  "Name": "EastStar.WarmupBench",
+  "Description": "TTDM only: limit outgoing and incoming PvP damage for the extra player to one per hit.",
+  "Version": "1.0.0",
+  "LoadPriority": 7,
+  "RequiredOnClient": false,
+  "ConVars": [
+    { "Name": "ns_eaststar_warmup_bench", "DefaultValue": "1" }
+  ],
+  "Scripts": [
+    {
+      "Path": "eaststar_warmup_bench.nut",
+      "RunOn": "SERVER && MP && !LOBBY",
+      "ServerCallback": { "After": "EastStarWarmup_Init" }
+    }
+  ]
+}
