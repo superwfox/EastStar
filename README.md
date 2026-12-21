@@ -18,7 +18,7 @@ EastStar 是基于 Northstar 的《泰坦陨落 2》社区项目。玩家可以�
 | `EastStar.TeamBalance` | 按上一局泰坦争斗的贡献分配队伍。 |
 | `EastStar.TtdmMetrics` | 提供泰坦争斗统计。禁用后，跨局平衡和泰坦争斗满房调队停用，对局记录省略详细伤害统计。 |
 | `EastStar.TtdmRecorder` | 记录和上传对局。 |
-| `EastStar.LowTpsRestart` | 低 TPS 时通知玩家，等待本局结算后由启动器重启。 |
+| `EastStar.LowTpsRestart` | 最近 5 秒平均 TPS 连续 3 次不超过目标值的 90%（每次间隔 5 秒）才预约重启。局末通知玩家，结算后重启。 |
 | `EastStar.TpsBroadcast` | 向记分板分发 TPS。停发后客户端恢复只显示 Ping。 |
 | `EastStar.AFK` | 挂机提醒和移出。 |
 | `EastStar.AntiCheat` | 反作弊与举报证据关联。禁用后仍可举报。 |

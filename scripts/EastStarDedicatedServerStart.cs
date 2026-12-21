@@ -216,6 +216,7 @@ public sealed class EastStarDedicatedTui
             start.Arguments += BuildModePoolStartupArgs();
             loadedServerMods = null;
             active = stopping = restart = restartPending = restored = false;
+            lowTpsHits = 0;
             targetTps = 0;
             engineCompletion = false;
             completionRequest++;
@@ -241,6 +242,7 @@ public sealed class EastStarDedicatedTui
                     while (!process.HasExited)
                     {
                         DrainOutput(stdin);
+                        CheckLowTps(stdin);
                         terminal.Read(pressed => HandleKey(pressed, stdin), (row, delta) =>
                         {
                             int logBottom = Console.WindowTop + LogHeight(Console.WindowHeight);
@@ -316,6 +318,7 @@ public sealed class EastStarDedicatedTui
             else if (fields[0] == "idle")
             {
                 active = false;
+                lowTpsHits = 0;
                 targetTps = 0;
                 status = IdleStatus;
                 matchClock = NoMatchClock;
@@ -326,6 +329,7 @@ public sealed class EastStarDedicatedTui
             }
             else if (fields[0] == "room" && fields.Length == 3)
             {
+                if (currentRoomMap != fields[1].Trim()) lowTpsHits = 0;
                 currentRoomMap = fields[1].Trim();
                 int humans;
                 currentHumanCount = int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out humans) ? humans : 0;
@@ -362,9 +366,13 @@ public sealed class EastStarDedicatedTui
             {
                 double nowTarget, nowUplink;
                 if (!ReadNumber(fields[5], out nowTarget) || !ReadNumber(fields[6], out nowUplink))
+                {
+                    lowTpsHits = 0;
                     continue;
+                }
 
                 active = true;
+                if (targetTps != Math.Round(nowTarget, 3)) lowTpsHits = 0;
                 targetTps = Math.Round(nowTarget, 3);
                 uplink = nowUplink;
                 string modeId = fields[1].Trim();
@@ -375,12 +383,7 @@ public sealed class EastStarDedicatedTui
                 bool windowReady = ReadNumber(fields[4], out tps);
                 averageTps = windowReady ? tps.ToString("0.#") : "--";
 
-                if (restartOnLowTps && windowReady && targetTps > 0 && tps <= targetTps * 0.9 && !restartPending && !stopping
-                    && Send(stdin, Protocol + "restart_arm"))
-                {
-                    restartPending = true;
-                    AddLine(String.Format("最近 5 秒平均 TPS 为 {0:0.###}，达到重启阈值 {1:0.###}。等待本局结算。", tps, targetTps * 0.9));
-                }
+                ObserveTps(windowReady, tps);
                 UpdateStatus();
             }
             else if (fields[0] == "restart_ready" && restartOnLowTps && restartPending && !stopping && stdin != null)
@@ -388,6 +391,51 @@ public sealed class EastStarDedicatedTui
                 AddLine("本局已结算，正在关服并重启。");
                 StopServer(stdin, true);
             }
+        }
+    }
+
+    private const int LowTpsIntervalMs = 5000;
+    private readonly Stopwatch lowTpsClock = Stopwatch.StartNew();
+    private long lastLowSample;
+    private long nextLowCheck;
+    private int lowTpsHits;
+    private double lowTpsValue;
+
+    private void ObserveTps(bool valid, double tps)
+    {
+        long now = lowTpsClock.ElapsedMilliseconds;
+        if (!valid || !restartOnLowTps || restartPending || stopping || targetTps <= 0 || tps > targetTps * 0.9)
+        {
+            lowTpsHits = 0;
+            return;
+        }
+        if (lowTpsHits == 0 || now - lastLowSample >= LowTpsIntervalMs)
+        {
+            lowTpsHits = 1;
+            nextLowCheck = now + LowTpsIntervalMs;
+        }
+        lastLowSample = now;
+        lowTpsValue = tps;
+    }
+
+    // Status arrives about every two seconds. Only count a fresh reading at each deadline.
+    private void CheckLowTps(StreamWriter stdin)
+    {
+        if (lowTpsHits == 0) return;
+        long now = lowTpsClock.ElapsedMilliseconds;
+        if (!restartOnLowTps || stopping || restartPending || now - lastLowSample >= LowTpsIntervalMs)
+        {
+            lowTpsHits = 0;
+            return;
+        }
+        if (now < nextLowCheck) return;
+        nextLowCheck = now + LowTpsIntervalMs;
+        if (++lowTpsHits < 3) return;
+        lowTpsHits = 0;
+        if (Send(stdin, Protocol + "restart_arm"))
+        {
+            restartPending = true;
+            AddLine(String.Format("连续 3 次命中低 TPS 阈值（间隔 5 秒），最近 5 秒平均 TPS 为 {0:0.###}，阈值 {1:0.###}。等待本局结算。", lowTpsValue, targetTps * 0.9));
         }
     }
 
