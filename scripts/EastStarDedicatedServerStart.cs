@@ -1529,16 +1529,16 @@ public sealed class EastStarDedicatedTui
         hasMapManagementMod = false;
         mapModNamesText = "";
         string r2Dir = Path.Combine(directory, "R2Northstar");
-        string modsDir = Path.Combine(r2Dir, "mods");
-        if (!Directory.Exists(modsDir))
-            return;
-
         var disabledMods = LoadDisabledMods(Path.Combine(r2Dir, "enabledmods.json"));
         var foundNames = new List<string>();
-        string[] directories;
-        try { directories = Directory.GetDirectories(modsDir); }
-        catch (IOException) { return; }
-        catch (UnauthorizedAccessException) { return; }
+        var modDirectories = new List<string>();
+        foreach (string folder in new[] { "mods", "ServerMods" })
+        {
+            try { modDirectories.AddRange(Directory.GetDirectories(Path.Combine(r2Dir, folder))); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        string[] directories = modDirectories.ToArray();
 
         Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < directories.Length; i++)

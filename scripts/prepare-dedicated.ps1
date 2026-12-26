@@ -33,15 +33,20 @@ if (Test-Path -LiteralPath $output) {
 $launcherFiles = @('NorthstarLauncher.exe', 'EastStarDedicatedServerStart.bat',
     'EastStarDedicatedServerStart.ps1', 'EastStarDedicatedServerStart.cs')
 # Only known pre-split LTS releases can omit the EastStar server mods.
-function Get-ServerMods([string]$Metadata, [string[]]$ModNames) {
+function Get-StockModPaths([string]$Metadata, [bool]$HasServerMods, [bool]$HasLegacyMods) {
+    $paths = @($baseMods | ForEach-Object { "mods\$_" })
+    $folder = 'ServerMods'
     if ($Metadata) {
         $version = (ConvertFrom-Json -InputObject $Metadata).version
-        if ($version -match '^v1\.31\.16-lts\.(\d+\.\d+)$' -and [version]$Matches[1] -le [version]'41.1') {
-            $splitMods = @($eastStarMods | Where-Object { $ModNames -contains $_ })
-            if (!$splitMods.Count) { return $baseMods }
+        if (!$HasServerMods -and $version -match '^v1\.31\.16-lts\.(\d+\.\d+)$') {
+            $lts = [version]$Matches[1]
+            if ($lts -le [version]'41.1' -and !$HasLegacyMods) { return $paths }
+            if ($lts -le [version]'43.1') { $folder = 'mods' }
         }
+    } elseif (!$HasServerMods -and $HasLegacyMods) {
+        $folder = 'mods'
     }
-    return $baseMods + $eastStarMods
+    return $paths + @($eastStarMods | ForEach-Object { "$folder\$_" })
 }
 
 $requiredBase = $launcherFiles + @('R2Northstar\Northstar.dll')
@@ -51,8 +56,9 @@ if (!$LtsZip) {
     $metadata = Join-Path $install 'R2Northstar\eaststar-version.json'
     $json = if (Test-Path -LiteralPath $metadata -PathType Leaf) { Get-Content -LiteralPath $metadata -Raw -Encoding UTF8 }
     $present = @($eastStarMods | Where-Object { Test-Path -LiteralPath (Join-Path $install "R2Northstar\mods\$_") })
-    $stockMods = @(Get-ServerMods $json $present)
-    $requiredInstalled = $requiredBase + @($stockMods | ForEach-Object { "R2Northstar\mods\$_\mod.json" })
+    $hasServerMods = Test-Path -LiteralPath (Join-Path $install 'R2Northstar\ServerMods') -PathType Container
+    $stockMods = @(Get-StockModPaths $json $hasServerMods ($present.Count -gt 0))
+    $requiredInstalled = $requiredBase + @($stockMods | ForEach-Object { "R2Northstar\$_\mod.json" })
     $missing = @($requiredInstalled | Where-Object { !(Test-Path -LiteralPath (Join-Path $install $_) -PathType Leaf) })
     if ($missing.Count -gt 0) {
         $legacyZip = Join-Path $desktop 'EastStar.release.v1.31.16.zip'
@@ -80,8 +86,9 @@ if ($LtsZip) {
             try { $json = $reader.ReadToEnd() } finally { $reader.Dispose() }
         }
         $present = @($eastStarMods | Where-Object { $entryNames -like ($zipPrefix + "R2Northstar/mods/$_/*") })
-        $stockMods = @(Get-ServerMods $json $present)
-        $requiredInstalled = $requiredBase + @($stockMods | ForEach-Object { "R2Northstar\mods\$_\mod.json" })
+        $hasServerMods = @($entryNames -like ($zipPrefix + 'R2Northstar/ServerMods/*')).Count -gt 0
+        $stockMods = @(Get-StockModPaths $json $hasServerMods ($present.Count -gt 0))
+        $requiredInstalled = $requiredBase + @($stockMods | ForEach-Object { "R2Northstar\$_\mod.json" })
         foreach ($required in $requiredInstalled) {
             $entry = $zipPrefix + $required.Replace('\', '/')
             if ($entryNames -notcontains $entry) { throw "Use the EastStar release ZIP itself. Missing $entry." }
@@ -283,7 +290,7 @@ try {
         if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $profileOutput -Force }
     }
     foreach ($mod in $stockMods) {
-        Copy-GameDirectory (Join-Path $profile "mods\$mod") (Join-Path $profileOutput "mods\$mod")
+        Copy-GameDirectory (Join-Path $profile $mod) (Join-Path $profileOutput $mod)
     }
     $pluginOutput = Join-Path $profileOutput 'plugins'
     New-Item -Path $pluginOutput -ItemType Directory -Force | Out-Null

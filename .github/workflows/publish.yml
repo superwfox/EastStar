@@ -1,13 +1,6 @@
 name: Publish EastStar Worker
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      web_sha:
-        description: EastStar-Web commit that requested publication
-        required: false
-        type: string
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -26,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
@@ -40,20 +33,11 @@ jobs:
           node-version: '24'
       - name: Verify and build
         id: build
-        # The first Worker push can precede the companion Vue repository push.
-        if: github.event_name == 'workflow_dispatch' || hashFiles('website-source/vite.config.js') != ''
-        env:
-          REQUESTED_WEB_SHA: ${{ inputs.web_sha }}
         shell: bash
         run: |
           test -n "$EASTSTAR_WORKER_NAME"
           test -n "$EASTSTAR_D1_ID"
-          if [[ -n "$REQUESTED_WEB_SHA" && ! "$REQUESTED_WEB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'Invalid EastStar-Web commit SHA' >&2
-            exit 1
-          fi
           printf 'EastStar %s\nEastStar-Web %s\n' "$(git rev-parse HEAD)" "$(git -C "$EASTSTAR_WEB_DIR" rev-parse HEAD)"
-          if [[ -n "$REQUESTED_WEB_SHA" ]]; then printf 'Requested by EastStar-Web %s\n' "$REQUESTED_WEB_SHA"; fi
           npm run check
           node --check src/runtime.mjs
           node --check src/web-auth.mjs

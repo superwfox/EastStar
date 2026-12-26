@@ -27,7 +27,7 @@ $required = @(
 $modsRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../mods')).ProviderPath
 foreach ($mod in Get-ChildItem -LiteralPath $modsRoot -Directory -Filter 'EastStar.*') {
     foreach ($file in Get-ChildItem -LiteralPath $mod.FullName -Recurse -File) {
-        $required += 'R2Northstar/mods/' + $file.FullName.Substring($modsRoot.Length + 1).Replace('\', '/')
+        $required += 'R2Northstar/ServerMods/' + $file.FullName.Substring($modsRoot.Length + 1).Replace('\', '/')
     }
 }
 

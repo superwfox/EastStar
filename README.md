@@ -6,11 +6,22 @@ EastStar 是基于 Northstar 的《泰坦陨落 2》社区项目。玩家可以�
 
 ## 文档：https://eaststar-document.pages.dev
 
-## 中国地区镜像 ：[CNB 最新版 ZIP](https://cnb.cool/EastStarCNB/EastStar/-/releases/latest/download/EastStar.release.zip)
+## 中国地区镜像 [CNB 正式版 ZIP](https://cnb.cool/EastStarCNB/EastStar/-/releases/download/%E6%AD%A3%E5%BC%8F%E7%89%88/EastStar.release.zip)
+
+### 手动发布
+
+在 EastStar 仓库的 Actions → EastStar 手动构建与发布 → Run workflow 选择 main，至少勾选一项。推送 EastStar 或 EastStar-Web 不会自动发布。
+
+- **更新 Worker** 使用本次选定的 EastStar 提交和 EastStar-Web 的 main，执行检查、构建官网、迁移 D1 并部署 Worker。
+- **更新 EastStar** 编译完整包和专服升级包，按已有 LTS 标签递增版本，发布 GitHub Release 后同步完整包至 CNB。两项同时选中时独立运行。
+
+在 EastStar 仓库配置 Actions Secret `CNB_TOKEN`，授权 `EastStarCNB/EastStar` 的 `repo-release` 读写权限。同步仅覆盖已有「正式版」的 `EastStar.release.zip`，并从固定链接回读校验。若仅镜像失败，修复后选择 Re-run failed jobs，无需重新发布游戏版本。
 
 ### 专用服 Mod
 
-[mods/](mods/) 下的 13 个 Mod 随完整发行包、Slim 和专服升级包安装到 `R2Northstar/mods/`。玩家无需单独安装这些 Mod。旧服首次更新请关服后覆盖完整的专服升级包，确保启动器、Northstar.dll 和基础 Mod 一起更新。单独复制新目录到旧版会保留旧的脚本注册。
+[mods/](mods/) 下的 13 个 Mod 随新版完整发行包、Slim 和专服升级包安装到 `R2Northstar/ServerMods/`。仅专用服务器额外扫描这个目录。基础 Mod、简体中文和普通玩家 Mod 仍放在 `R2Northstar/mods/`。
+
+旧服请关服后覆盖完整的专服升级包，确保启动器、Northstar.dll 和基础 Mod 一起更新。首次启动新版客户端或专服时，加载器会将旧 `mods/` 下目录名和清单名称均匹配的内置专服 Mod 移至 `R2Northstar/LegacyServerMods/`。已有备份会保留，重名时追加数字。归档失败时旧副本会被跳过并记录警告。若修改过旧脚本，请手动对照备份合并改动。用旧版发行包生成 Slim 时仍沿用该版本的目录布局。
 
 | Mod | 功能 |
 | --- | --- |

@@ -1,27 +1,45 @@
-name: Build EastStar LTS package
-
+name: EastStar 手动构建与发布
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.gitattributes'
-      - '.github/workflows/package.yml'
-      - 'native/**'
-      - 'mods/**'
-      - 'package.json'
-      - 'scripts/EastStarDedicatedServerStart.*'
-      - 'scripts/package-dedicated-upgrade.ps1'
-      - 'scripts/prepare-dedicated.ps1'
-      - 'scripts/sweep.*'
-      - 'scripts/prepare-upstream.mjs'
   workflow_dispatch:
+    inputs:
+      game:
+        description: 更新 EastStar（编译游戏、发布 GitHub Release 并同步 CNB）
+        type: boolean
+        default: false
+      worker:
+        description: 更新 Worker（含官网构建、D1 迁移和生产部署）
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: eaststar-manual-release
+  cancel-in-progress: false
 
 jobs:
+  selection:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main and at least one target
+        run: |
+          test "$GITHUB_REF" = refs/heads/main || { echo "::error::请选择 main"; exit 1; }
+          test "${{ inputs.game || inputs.worker }}" = true || { echo "::error::请至少勾选一项"; exit 1; }
+
+  worker:
+    needs: selection
+    if: inputs.worker
+    uses: ./.github/workflows/publish.yml
+    secrets: inherit
+
   package:
-    if: github.ref == 'refs/heads/main'
+    needs: selection
+    if: inputs.game
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-latest
 
     env:
@@ -64,8 +82,13 @@ jobs:
         working-directory: .upstream/v1.31.16
 
       - name: Prepare release metadata
+        id: version
         run: |
-          TAG="v1.31.16-lts.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          latest=$(git ls-remote --tags --refs origin 'refs/tags/v1.31.16-lts.*' |
+            sed -nE 's/.*refs\/tags\/v1\.31\.16-lts\.([0-9]+)\.[0-9]+$/\1/p' | sort -n | tail -1)
+          test -n "$latest"
+          TAG="v1.31.16-lts.$((latest + 1)).${GITHUB_RUN_ATTEMPT}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           RELEASED_AT="$(TZ=Asia/Shanghai date '+%Y-%m-%d | %H:%M')"
           SHORT_COMMIT="$(git rev-parse --short=7 "$GITHUB_SHA")"
           {
@@ -150,3 +173,22 @@ jobs:
             --notes-file release-notes.md \
             --target "$GITHUB_SHA" \
             --latest
+
+  mirror:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Sync verified full ZIP to CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          test -n "$RELEASE_TAG"
+          node scripts/sync-cnb.mjs

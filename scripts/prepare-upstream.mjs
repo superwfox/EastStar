@@ -67,6 +67,38 @@ for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.pat
   // Upstream includes CRLF files whose patch context must retain the carriage returns.
   git(target, '-c', 'core.whitespace=cr-at-eol', 'apply', join(root, 'native', filename));
 }
+const serverMods = readdirSync(join(root, 'mods'), { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && entry.name.startsWith('EastStar.'))
+  .map(entry => entry.name).sort();
+if (!serverMods.length || serverMods.some(name => !/^EastStar\.[A-Za-z0-9]+$/.test(name)))
+  throw new Error('Invalid server mod directory list');
+
+const managerDir = join(target, 'launcher', 'primedev', 'mods');
+const managerFile = join(managerDir, 'modmanager.cpp');
+let manager = readFileSync(managerFile, 'utf8').replaceAll('\r\n', '\n');
+function replaceOnce(source, marker, replacement) {
+  if (source.split(marker).length !== 2) throw new Error('Upstream changed: ' + marker);
+  return source.replace(marker, () => replacement);
+}
+const include = '#include "eaststar-mod-warning.inl"';
+manager = replaceOnce(manager, include, include + '\n#include "eaststar-server-mods.inl"');
+const classic = '// get mod directories';
+manager = replaceOnce(manager, classic, 'EastStarCollectServerMods(modDirs);\n\t' + classic);
+const scan = 'if (fs::exists(dir.path() / "mod.json"))\n\t\t\t\tmodDirs.push_back(dir.path());';
+manager = replaceOnce(manager, scan, scan.replace('if (', 'if (!EastStarLegacyMod(dir.path()) && '));
+const reset = 'void ModManager::ExportModsConfigurationToFile()\n{\n\tm_EnabledModsCfg.SetObject();';
+manager = replaceOnce(manager, 'if (!m_bHasEnabledModsCfg)\n\t\tm_EnabledModsCfg.SetObject();', '');
+manager = replaceOnce(manager, reset, reset.replace('m_EnabledModsCfg.SetObject();', 'EastStarResetModConfig(m_EnabledModsCfg);'));
+writeFileSync(managerFile, manager);
+writeFileSync(join(managerDir, 'eaststar-server-mods.inl'),
+  'static constexpr const char* eastStarServerNames[] = {' + serverMods.map(name => JSON.stringify(name)).join(', ') + '};\n' +
+  readFileSync(join(root, 'native', 'eaststar-server-mods.inl'), 'utf8'));
+
+const releaseFile = join(target, 'nix', 'northstar-release.nix');
+const copyMods = '    cp -r ${mods}/* $out/R2Northstar/mods/';
+writeFileSync(releaseFile, replaceOnce(readFileSync(releaseFile, 'utf8'), copyMods,
+  [copyMods, '    mkdir -p $out/R2Northstar/ServerMods',
+    ...serverMods.map(name => '    mv $out/R2Northstar/mods/' + name + ' $out/R2Northstar/ServerMods/')].join('\n')));
 if (verify) {
   console.log(`EastStar patches apply to Northstar ${tag} (${commit}).`);
 } else {
@@ -151,9 +183,6 @@ if (verify) {
   const scoreboard = join(customMod, 'keyvalues', 'resource', 'ui');
   mkdirSync(scoreboard, { recursive: true });
   copyFileSync(join(root, 'native', 'eaststar_scoreboard_tps.res'), join(scoreboard, 'hudscoreboard.res'));
-  const serverMods = readdirSync(join(root, 'mods'), { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && entry.name.startsWith('EastStar.'))
-    .map(entry => entry.name).sort();
   for (const name of serverMods) {
     const source = join(root, 'mods', name);
     const manifest = JSON.parse(readFileSync(join(source, 'mod.json'), 'utf8'));
