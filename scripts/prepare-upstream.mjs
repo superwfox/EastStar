@@ -96,9 +96,15 @@ writeFileSync(join(managerDir, 'eaststar-server-mods.inl'),
 
 const releaseFile = join(target, 'nix', 'northstar-release.nix');
 const copyMods = '    cp -r ${mods}/* $out/R2Northstar/mods/';
+// Route each read-only Nix input directly to its final directory.
 writeFileSync(releaseFile, replaceOnce(readFileSync(releaseFile, 'utf8'), copyMods,
-  [copyMods, '    mkdir -p $out/R2Northstar/ServerMods',
-    ...serverMods.map(name => '    mv $out/R2Northstar/mods/' + name + ' $out/R2Northstar/ServerMods/')].join('\n')));
+  ['    install -d -m 755 $out/R2Northstar/ServerMods',
+    '    for mod in ${mods}/*; do',
+    '      case "$(basename "$mod")" in',
+    '        ' + serverMods.join('|') + ') cp -r "$mod" "$out/R2Northstar/ServerMods/" ;;',
+    '        *) cp -r "$mod" "$out/R2Northstar/mods/" ;;',
+    '      esac',
+    '    done'].join('\n')));
 if (verify) {
   console.log(`EastStar patches apply to Northstar ${tag} (${commit}).`);
 } else {
