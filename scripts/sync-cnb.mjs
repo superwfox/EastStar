@@ -64,7 +64,7 @@ for (const wait of [0, 5000, 15000, 30000]) {
   await delay(wait);
   const result = await request('CNB public download', mirror, { headers: { 'Cache-Control': 'no-cache' } })
     .then(res => res.arrayBuffer()).catch(() => null);
-  if (result?.byteLength === zip.length && sha256(result) === checksum) {
+  if (result?.byteLength === zip.length && sha256(Buffer.from(result)) === checksum) {
     console.log('Verified', mirror);
     break;
   }
