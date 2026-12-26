@@ -86,7 +86,8 @@ const start = current.body?.indexOf(install) ?? -1;
 if (start < 0) throw new Error('Installation section missing; refusing to overwrite CNB notes');
 const end = current.body.indexOf('\n', start);
 const intro = end < 0 ? current.body : current.body.slice(0, end);
-const notes = { name: 'EastStar LTS ' + RELEASE_TAG, body: intro.trimEnd() + '\n\n' + message };
+// The installation line uses a Setext heading. Keep its underline with the intro.
+const notes = { name: 'EastStar LTS ' + RELEASE_TAG, body: intro.trimEnd() + '\n---\n\n' + message };
 if (current.name !== notes.name || current.body.trimEnd() !== notes.body) {
   await cnb(releasePath, notes, 'PATCH');
 }
