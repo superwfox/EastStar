@@ -167,22 +167,57 @@ async function submitServer(db, catalog, user, body) {
   return row;
 }
 
-async function updateApplication(db, catalog, user, id, body) {
+function stopServer(db, condition, scope, timestamp) {
+  return [
+    query(db, `UPDATE server_runs SET stopped_at = ? WHERE stopped_at IS NULL
+      AND server_id IN (SELECT id FROM server_applications WHERE ${condition})`, timestamp, ...scope),
+    query(db, `UPDATE joins SET state = 'closed', expires = ? WHERE state IN ('pending','preparing','ready','active')
+      AND server_id IN (SELECT id FROM server_applications WHERE ${condition})`, timestamp, ...scope)
+  ];
+}
+
+async function deactivateServer(env, ctx, id) {
+  try { await serverHubStub(env)?.disconnectServer(id); }
+  catch { console.warn('Unable to disconnect server', id); }
+  if (typeof caches !== 'undefined') {
+    const purge = caches.default.delete(new Request(new URL('/api/site/servers', env.EASTSTAR_SITE_ORIGIN))).catch(() => false);
+    if (ctx?.waitUntil) ctx.waitUntil(purge);
+    else await purge;
+  }
+  scheduleRegistryIssue(env, ctx, id);
+}
+
+async function updateApplication(env, ctx, catalog, user, id, body) {
+  const db = env.DB;
   const previous = await query(db, 'SELECT * FROM server_applications WHERE id = ? AND github_id = ?', id, user.githubId).first();
   if (!previous) fail(404, 'missing');
   const revision = revisionOf(body);
   if (!['pending', 'approved'].includes(previous.status) || previous.revision !== revision) fail(409, 'conflict');
-  const original = { type: previous.type, host: previous.host, port: previous.port };
-  const data = serverDetails(previous.status === 'approved' ? { ...body, ...original } : body);
-  if (previous.status === 'pending' && legacyEndpoint(catalog, data.host, data.port)) fail(409, 'conflict');
-  const row = await query(db, `UPDATE server_applications
+  const approved = previous.status === 'approved';
+  const data = serverDetails(approved ? { host: previous.host, port: previous.port, ...body, type: previous.type } : body);
+  const recheck = approved && (previous.host !== data.host || previous.port !== data.port);
+  if ((!approved || recheck) && legacyEndpoint(catalog, data.host, data.port)) fail(409, 'conflict');
+
+  const condition = `id = ? AND github_id = ? AND revision = ? AND status = ? AND NOT EXISTS (
+    SELECT 1 FROM server_applications AS other WHERE other.id <> ? AND host = ? AND port = ?
+    AND (status = 'approved' OR (status = 'pending' AND github_id = ?))
+  )`;
+  const scope = [id, user.githubId, revision, previous.status, id, data.host, data.port, user.githubId];
+  const timestamp = now();
+  const update = query(db, `UPDATE server_applications
     SET login = ?, type = ?, host = ?, port = ?, name = ?, description = ?, qq = ?, revision = revision + 1, updated_at = ?
-    WHERE id = ? AND github_id = ? AND revision = ? AND status = ? AND NOT EXISTS (
-      SELECT 1 FROM server_applications AS other WHERE other.id <> ? AND host = ? AND port = ?
-      AND (status = 'approved' OR (status = 'pending' AND github_id = ?))
-    ) RETURNING *`,
-  user.login, data.type, data.host, data.port, data.name, data.description, data.qq, now(),
-  id, user.githubId, revision, previous.status, id, data.host, data.port, user.githubId).first();
+    ${recheck ? ", status = 'pending', reviewed_by = NULL, reviewed_at = NULL" : ''}
+    WHERE ${condition} RETURNING *`,
+  user.login, data.type, data.host, data.port, data.name, data.description, data.qq, timestamp, ...scope);
+  let row;
+  if (recheck) {
+    // Use the same guard for shutdown and edit so a conflicting save leaves the server online.
+    const [, , result] = await db.batch([...stopServer(db, condition, scope, timestamp), update]);
+    row = result.results[0];
+    if (row) await deactivateServer(env, ctx, id);
+  } else {
+    row = await update.first();
+  }
   if (!row) fail(409, 'conflict');
   return json({ application: publicApplication(row) });
 }
@@ -304,25 +339,15 @@ export function createWebsite(catalog) {
         const scope = [id, user.githubId, revision];
         const timestamp = now();
         const [, , removed] = await db.batch([
-          query(db, `UPDATE server_runs SET stopped_at = ? WHERE stopped_at IS NULL
-            AND server_id IN (SELECT id FROM server_applications WHERE ${owned})`, timestamp, ...scope),
-          query(db, `UPDATE joins SET state = 'closed', expires = ? WHERE state IN ('pending','preparing','ready','active')
-            AND server_id IN (SELECT id FROM server_applications WHERE ${owned})`, timestamp, ...scope),
+          ...stopServer(db, owned, scope, timestamp),
           query(db, `DELETE FROM server_applications WHERE ${owned}`, ...scope)
         ]);
         if (!removed.meta.changes) fail(409, 'conflict');
-        try { await serverHubStub(env)?.disconnectServer(id); }
-        catch { console.warn('Unable to disconnect removed server', id); }
-        if (typeof caches !== 'undefined') {
-          const purge = caches.default.delete(new Request(new URL('/api/site/servers', url.origin))).catch(() => false);
-          if (ctx?.waitUntil) ctx.waitUntil(purge);
-          else await purge;
-        }
-        scheduleRegistryIssue(env, ctx, id);
+        await deactivateServer(env, ctx, id);
         return json({ success: true });
       }
       if (group === 'applications' && !action && method === 'PATCH') {
-        return await updateApplication(db, catalog, user, id, await siteRequestBody(request));
+        return await updateApplication(env, ctx, catalog, user, id, await siteRequestBody(request));
       }
       if (group === 'applications' && action === 'withdraw' && method === 'POST') {
         const response = await withdrawApplication(db, user, id, await siteRequestBody(request));

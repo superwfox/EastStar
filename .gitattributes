@@ -18,4 +18,6 @@ native/northstar-join-retry.patch text eol=lf whitespace=-space-before-tab,-blan
 native/northstar-commendations.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol
 native/northstar-friends.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol,-trailing-space
 native/northstar-mod-warning.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol,-trailing-space
+native/northstar-campaign-scripts.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol,-trailing-space
+native/northstar-campaign.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol,-trailing-space
 native/northstar-chat-mute-guard.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol,-trailing-space

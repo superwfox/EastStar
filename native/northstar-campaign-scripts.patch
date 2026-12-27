@@ -1,0 +1,311 @@
+diff --git a/launcher/primedev/core/filesystem/filesystem.cpp b/launcher/primedev/core/filesystem/filesystem.cpp
+index b2df4d9..6b352a6 100644
+--- a/launcher/primedev/core/filesystem/filesystem.cpp
++++ b/launcher/primedev/core/filesystem/filesystem.cpp
+@@ -1,4 +1,5 @@
+ #include "filesystem.h"
++#include "engine/hoststate.h"
+ #include "core/tier1.h"
+ #include "mods/modmanager.h"
+ 
+@@ -85,6 +86,10 @@ bool TryReplaceFile(const char* pPath, bool shouldCompile)
+ 	// can't just set all /s in path to \, since some paths aren't in writeable memory
+ 	std::string normalisedPath = g_pModManager->NormaliseModFilePath(fs::path(pPath));
+ 
++	if (EastStarCampaignScripts() && normalisedPath.starts_with("scripts\\vscripts\\") &&
++		!normalisedPath.starts_with("scripts\\vscripts\\ui\\"))
++		return false;
++
+ 	if (iFileSourceType & FileSourceType_Compiled)
+ 	{
+ 		// only compile assets if we would accept a compiled asset in the first place
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+index 333bee5..0c563e1 100644
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -15,9 +15,18 @@
+ 
+ #include "mods/modmanager.h"
+ #include <cstdlib>
++#include <atomic>
+ 
+ CHostState* g_pHostState;
+ 
++// Campaign saves reference the stock script VM. Keep the UI and multiplayer VMs independent.
++static std::atomic_bool s_campaignScripts{false};
++
++bool EastStarCampaignScripts()
++{
++	return s_campaignScripts.load();
++}
++
+ std::string sLastMode;
+ 
+ static ConVar* Cvar_hostport = nullptr;
+@@ -88,7 +97,8 @@ static void __fastcall h_CHostState__State_NewGame(CHostState* self)
+ 	ServerStartingOrChangingMap();
+ 
+ 	double dStartTime = Plat_FloatTime();
+-	if (g_pServerAuthentication->m_bStartingLocalSPGame && !IsDedicatedServer())
++	s_campaignScripts = g_pServerAuthentication->m_bStartingLocalSPGame && !IsDedicatedServer();
++	if (EastStarCampaignScripts())
+ 		spdlog::info("[EastStar campaign] Starting map {}", self->m_levelName);
+ 	o_pCHostState__State_NewGame(self);
+ 	spdlog::info("loading took {}s", Plat_FloatTime() - dStartTime);
+@@ -118,7 +128,8 @@ static void __fastcall h_CHostState__State_LoadGame(CHostState* self)
+ 	g_pServerAuthentication->m_bStartingLocalSPGame = true;
+ 
+ 	double dStartTime = Plat_FloatTime();
+-	spdlog::info("[EastStar campaign] Loading saved game");
++	s_campaignScripts = !IsDedicatedServer();
++	spdlog::info("[EastStar campaign] Loading saved game with stock scripts");
+ 	o_pCHostState__State_LoadGame(self);
+ 	spdlog::info("loading took {}s", Plat_FloatTime() - dStartTime);
+ 
+@@ -128,10 +139,41 @@ static void __fastcall h_CHostState__State_LoadGame(CHostState* self)
+ 	g_pServerAuthentication->m_bNeedLocalAuthForNewgame = false;
+ }
+ 
++static bool IsLocalCampaignTransition(const CHostState* self)
++{
++	if (!self || IsDedicatedServer() || !g_pServerAuthentication || !g_pCVar ||
++		strncmp(self->m_levelName, "sp_", 3) || !strcmp(self->m_levelName, "sp_coop"))
++		return false;
++
++	auto* mode = g_pCVar->FindVar("mp_gamemode");
++	const char* gameMode = mode ? mode->GetString() : nullptr;
++	const char* playlist = R2::GetCurrentPlaylistName ? R2::GetCurrentPlaylistName() : nullptr;
++	return gameMode && !strcmp(gameMode, "solo") && playlist && strcmp(playlist, "sp_coop");
++}
++
++static void(__fastcall* o_pCHostState__State_ChangeLevelSP)(CHostState* self) = nullptr;
++static void __fastcall h_CHostState__State_ChangeLevelSP(CHostState* self)
++{
++	if (IsLocalCampaignTransition(self))
++	{
++		g_pServerAuthentication->m_bStartingLocalSPGame = true;
++		s_campaignScripts = true;
++		spdlog::info("[EastStar campaign] ChangeLevelSP {}", self->m_levelName);
++	}
++
++	o_pCHostState__State_ChangeLevelSP(self);
++}
++
+ static void(__fastcall* o_pCHostState__State_ChangeLevelMP)(CHostState* self) = nullptr;
+ static void __fastcall h_CHostState__State_ChangeLevelMP(CHostState* self)
+ {
+ 	spdlog::info("HostState: ChangeLevelMP");
++	// Campaign scripts also issue ChangeLevel through the MP state (e.g. sp_crashsite).
++	// Only carry an existing stock campaign VM policy across this transition.
++	if (EastStarCampaignScripts() && IsLocalCampaignTransition(self))
++		spdlog::info("[EastStar campaign] ChangeLevelMP {} keeping stock scripts", self->m_levelName);
++	else
++		s_campaignScripts = false;
+ 
+ 	if (!IsDedicatedServer() && g_pMasterServerManager)
+ 		g_pMasterServerManager->SyncEastStarLocalPersistence(true);
+@@ -157,6 +199,7 @@ static void __fastcall h_CHostState__State_GameShutdown(CHostState* self)
+ 		g_pServerPresence->DestroyPresence();
+ 
+ 	o_pCHostState__State_GameShutdown(self);
++	s_campaignScripts = false;
+ 	if (g_pServerAuthentication)
+ 		g_pServerAuthentication->m_bStartingLocalSPGame = false;
+ 
+@@ -232,6 +275,9 @@ ON_DLL_LOAD_RELIESON("engine.dll", HostState, ConVar, (CModule module))
+ 	o_pCHostState__State_LoadGame = module.Offset(0x16E730).RCast<decltype(o_pCHostState__State_LoadGame)>();
+ 	HookAttach(&(PVOID&)o_pCHostState__State_LoadGame, (PVOID)h_CHostState__State_LoadGame);
+ 
++	o_pCHostState__State_ChangeLevelSP = module.Offset(0x16E5D0).RCast<decltype(o_pCHostState__State_ChangeLevelSP)>();
++	HookAttach(&(PVOID&)o_pCHostState__State_ChangeLevelSP, (PVOID)h_CHostState__State_ChangeLevelSP);
++
+ 	o_pCHostState__State_ChangeLevelMP = module.Offset(0x16E520).RCast<decltype(o_pCHostState__State_ChangeLevelMP)>();
+ 	HookAttach(&(PVOID&)o_pCHostState__State_ChangeLevelMP, (PVOID)h_CHostState__State_ChangeLevelMP);
+ 
+diff --git a/launcher/primedev/engine/hoststate.h b/launcher/primedev/engine/hoststate.h
+index 290903a..550e35e 100644
+--- a/launcher/primedev/engine/hoststate.h
++++ b/launcher/primedev/engine/hoststate.h
+@@ -39,3 +39,4 @@ public:
+ };
+ 
+ extern CHostState* g_pHostState;
++bool EastStarCampaignScripts();
+diff --git a/launcher/primedev/mods/compiled/modscriptsrson.cpp b/launcher/primedev/mods/compiled/modscriptsrson.cpp
+index 497d2c5..598f2ec 100644
+--- a/launcher/primedev/mods/compiled/modscriptsrson.cpp
++++ b/launcher/primedev/mods/compiled/modscriptsrson.cpp
+@@ -28,6 +28,9 @@ void ModManager::BuildScriptsRson()
+ 
+ 		for (ModScript& script : mod.Scripts)
+ 		{
++			if (script.RunOn.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
++				continue;
++
+ 			/* should create something with this format for each script
+ 			When: "CONTEXT"
+ 			Scripts:
+@@ -36,7 +39,8 @@ void ModManager::BuildScriptsRson()
+ 			]*/
+ 
+ 			scriptsRson += "When: \"";
+-			scriptsRson += script.RunOn;
++			// The engine may reuse the manifest compiled by the main menu during save restoration.
++			scriptsRson += "( UI || !SP ) && ( " + script.RunOn + " )";
+ 			scriptsRson += "\"\n";
+ 
+ 			scriptsRson += "Scripts:\n[\n\t";
+diff --git a/launcher/primedev/squirrel/squirrel.cpp b/launcher/primedev/squirrel/squirrel.cpp
+index dddcf2f..aa69ec8 100644
+--- a/launcher/primedev/squirrel/squirrel.cpp
++++ b/launcher/primedev/squirrel/squirrel.cpp
+@@ -1,4 +1,5 @@
+ #include "squirrel.h"
++#include "engine/hoststate.h"
+ #include "mods/modsavefiles.h"
+ #include "logging/logging.h"
+ #include "tier1/cmd.h"
+@@ -172,6 +173,14 @@ void SquirrelManager::VMCreated(CSquirrelVM* newSqvm)
+ {
+ 	m_pSQVM = newSqvm;
+ 
++	if (m_context != ScriptContext::UI && EastStarCampaignScripts())
++	{
++		spdlog::info("[EastStar campaign] Stock {} VM", GetContextName(m_context));
++		m_messageBuffer = new SquirrelMessageBuffer();
++		g_pPluginManager->InformSqvmCreated(newSqvm);
++		return;
++	}
++
+ 	for (SQFuncRegistration* funcReg : m_funcRegistrations)
+ 	{
+ 		spdlog::info("Registering {} function {}", GetContextName(m_context), funcReg->squirrelFuncName);
+@@ -223,7 +232,7 @@ void SquirrelManager::VMCreated(CSquirrelVM* newSqvm)
+ void SquirrelManager::VMDestroyed()
+ {
+ 	// Call all registered mod Destroy callbacks.
+-	if (g_pModManager)
++	if (g_pModManager && (m_context == ScriptContext::UI || !EastStarCampaignScripts()))
+ 	{
+ 		m_logger->info("Calling Destroy callbacks for all loaded mods.");
+ 
+@@ -535,6 +544,9 @@ int64_t __fastcall RegisterSquirrelFunctionHook(CSquirrelVM* sqvm, SQFuncRegistr
+ 		return g_pSquirrel[ScriptContext::UI]->RegisterSquirrelFunc(sqvm, funcReg, unknown);
+ 	}
+ 
++	if (EastStarCampaignScripts())
++		return g_pSquirrel[context]->RegisterSquirrelFunc(sqvm, funcReg, unknown);
++
+ 	if (g_pSquirrel[context]->m_funcOverrides.find(funcReg->squirrelFuncName) != g_pSquirrel[context]->m_funcOverrides.end())
+ 	{
+ 		g_pSquirrel[context]->m_funcOriginals[funcReg->squirrelFuncName] = funcReg->funcPtr;
+@@ -570,6 +582,9 @@ template <ScriptContext context> bool __fastcall CallScriptInitCallbackHook(void
+ 	else if (context == ScriptContext::SERVER)
+ 		bShouldCallCustomCallbacks = !strcmp(callback, "CodeCallback_MapSpawn");
+ 
++	if (realContext != ScriptContext::UI && EastStarCampaignScripts())
++		return CallScriptInitCallback<context>(sqvm, callback);
++
+ 	// check that all func overrides for this VM have been registered properly
+ 	if (realContext == ScriptContext::UI)
+ 		CheckFuncOverrides<ScriptContext::UI>();
+diff --git a/launcher/primedev/util/printmaps.cpp b/launcher/primedev/util/printmaps.cpp
+index 26cd0cc..367736f 100644
+--- a/launcher/primedev/util/printmaps.cpp
++++ b/launcher/primedev/util/printmaps.cpp
+@@ -1,4 +1,7 @@
+ #include "printmaps.h"
++#include "engine/hoststate.h"
++#include "core/vanilla.h"
++#include "dedicated/dedicated.h"
+ #include "tier1/convar.h"
+ #include "tier1/cmd.h"
+ #include "mods/modmanager.h"
+@@ -39,6 +42,8 @@ Host_Changelevel_fType Host_Changelevel_f;
+ 
+ void RefreshMapList()
+ {
++	if (!g_pGlobals || !g_pModManager)
++		return;
+ 	// Only update the maps list every 10 seconds max to we avoid constantly reading fs
+ 	static double fLastRefresh = -999;
+ 
+@@ -59,7 +64,7 @@ void RefreshMapList()
+ 		{
+ 			MapVPKInfo& map = vMapList.emplace_back();
+ 			map.name = file.m_Path.stem().string();
+-			map.parent = file.m_pOwningMod->Name;
++			map.parent = file.m_pOwningMod ? file.m_pOwningMod->Name : "";
+ 			map.source = MapSource_t::MOD;
+ 		}
+ 	}
+@@ -110,6 +115,8 @@ void RefreshMapList()
+ 	}
+ 
+ 	// get maps in game dir
++	if (!g_pModName)
++		return;
+ 	std::string gameDir = fmt::format("{}/maps", g_pModName);
+ 	if (!std::filesystem::exists(gameDir))
+ 	{
+@@ -199,17 +206,17 @@ AUTOHOOK(Host_Map_f, engine.dll + 0x15B340, void, __fastcall, (const CCommand& a
+ // clang-format on
+ {
+ 	RefreshMapList();
++	const char* level = args.ArgC() == 2 ? args.Arg(1) : nullptr;
+ 
+ 	if (args.ArgC() > 2)
+ 	{
+ 		spdlog::warn("Map load failed: too many arguments provided");
+ 		return;
+ 	}
+-	else if (
+-		args.ArgC() == 2 &&
+-		std::find_if(vMapList.begin(), vMapList.end(), [&](MapVPKInfo map) -> bool { return map.name == args.Arg(1); }) == vMapList.end())
++	else if (args.ArgC() == 2 && (!level ||
++		std::none_of(vMapList.begin(), vMapList.end(), [&](const MapVPKInfo& map) { return map.name == level; })))
+ 	{
+-		spdlog::warn("Map load failed: {} not found or invalid", args.Arg(1));
++		spdlog::warn("Map load failed: map not found or invalid");
+ 		return;
+ 	}
+ 	else if (args.ArgC() == 1)
+@@ -218,10 +225,35 @@ AUTOHOOK(Host_Map_f, engine.dll + 0x15B340, void, __fastcall, (const CCommand& a
+ 		return;
+ 	}
+ 
++	if (!g_pServerState)
++		return;
++
++	// Local campaign maps can start without waiting for multiplayer readiness.
++	if (level && !strncmp(level, "sp_", 3) && !IsDedicatedServer() &&
++		g_pVanillaCompatibility && g_pVanillaCompatibility->HasEastStarMenu() &&
++		g_pHostState && *g_pServerState < server_state_t::ss_active && g_pCVar)
++	{
++		auto* mode = g_pCVar->FindVar("mp_gamemode");
++		const char* modeName = mode ? mode->GetString() : nullptr;
++		if (modeName && !strcmp(modeName, "solo") && strlen(level) < sizeof(g_pHostState->m_levelName) &&
++			std::any_of(vMapList.begin(), vMapList.end(), [&](const MapVPKInfo& map) {
++				return map.source == MapSource_t::VPK && map.name == level;
++			}))
++		{
++			strcpy_s(g_pHostState->m_levelName, level);
++			g_pHostState->m_iNextState = HostState_t::HS_NEW_GAME;
++			spdlog::info("[EastStar campaign] Requested NewGame for {}", level);
++			return;
++		}
++	}
++
+ 	if (*g_pServerState >= server_state_t::ss_active)
+-		return Host_Changelevel_f(args);
+-	else
+-		return Host_Map_helper(args, nullptr);
++	{
++		if (Host_Changelevel_f)
++			Host_Changelevel_f(args);
++	}
++	else if (Host_Map_helper)
++		Host_Map_helper(args, nullptr);
+ }
+ 
+ void InitialiseMapsPrint()

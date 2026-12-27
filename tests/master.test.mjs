@@ -24,7 +24,7 @@ function isolatedDatabase({ before } = {}) {
   return { sqlite, prepare: sql => new Statement(sql), async batch(statements) {
     sqlite.exec('BEGIN');
     try {
-      const result = statements.map(statement => /^\s*(SELECT|WITH)\b/i.test(statement.sql) ? statement.all() : statement.run());
+      const result = statements.map(statement => /^\s*(SELECT|WITH)\b|\bRETURNING\b/i.test(statement.sql) ? statement.all() : statement.run());
       sqlite.exec('COMMIT');
       return result;
     } catch (error) {
@@ -711,7 +711,25 @@ test('registry issues close after review or permanent application withdrawal', a
   assert.equal((await remove(applicant, 2)).status, 409);
   assert.equal(db.sqlite.prepare('SELECT stopped_at FROM server_runs').get().stopped_at, null);
   assert.equal((await request(path + '/key', applicant, 'POST')).status, 200);
-  assert.equal((await remove(applicant, 3)).status, 200);
+  const move = port => request(path, applicant, 'PATCH', { ...details, port, revision: 3 });
+  assert.equal((await move(37014)).status, 409);
+  assert.equal(db.sqlite.prepare('SELECT stopped_at FROM server_runs').get().stopped_at, null);
+  const moved = await move(37016);
+  assert.equal(moved.status, 200);
+  const updated = (await moved.json()).application;
+  assert.equal(updated.id, application.id);
+  assert.equal(updated.status, 'pending');
+  assert.equal(updated.port, 37016);
+  assert.ok(db.sqlite.prepare('SELECT stopped_at FROM server_runs').get().stopped_at);
+  assert.equal((await request(path + '/key', applicant, 'POST')).status, 404);
+  await flush();
+  assert.equal(requests.at(-1).url, issuesApi + '/24');
+  assert.equal(requests.at(-1).body, '{"state":"open"}');
+  assert.equal((await request('review/' + application.id, reviewer, 'POST', { status: 'approved', revision: 4 })).status, 200);
+  await flush();
+  assert.equal((await request(path + '/key', applicant, 'POST')).status, 200);
+  db.sqlite.exec('UPDATE server_runs SET stopped_at = NULL');
+  assert.equal((await remove(applicant, 5)).status, 200);
   assert.ok(db.sqlite.prepare('SELECT stopped_at FROM server_runs').get().stopped_at);
   assert.equal((await request(path + '/key', applicant, 'POST')).status, 404);
   assert.equal((await remove(applicant, 3)).status, 409);

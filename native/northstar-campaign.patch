@@ -1,0 +1,59 @@
+diff --git a/launcher/primedev/engine/hoststate.cpp b/launcher/primedev/engine/hoststate.cpp
+index c4f672b..333bee5 100644
+--- a/launcher/primedev/engine/hoststate.cpp
++++ b/launcher/primedev/engine/hoststate.cpp
+@@ -88,6 +88,8 @@ static void __fastcall h_CHostState__State_NewGame(CHostState* self)
+ 	ServerStartingOrChangingMap();
+ 
+ 	double dStartTime = Plat_FloatTime();
++	if (g_pServerAuthentication->m_bStartingLocalSPGame && !IsDedicatedServer())
++		spdlog::info("[EastStar campaign] Starting map {}", self->m_levelName);
+ 	o_pCHostState__State_NewGame(self);
+ 	spdlog::info("loading took {}s", Plat_FloatTime() - dStartTime);
+ 
+@@ -116,6 +118,7 @@ static void __fastcall h_CHostState__State_LoadGame(CHostState* self)
+ 	g_pServerAuthentication->m_bStartingLocalSPGame = true;
+ 
+ 	double dStartTime = Plat_FloatTime();
++	spdlog::info("[EastStar campaign] Loading saved game");
+ 	o_pCHostState__State_LoadGame(self);
+ 	spdlog::info("loading took {}s", Plat_FloatTime() - dStartTime);
+ 
+@@ -154,6 +157,8 @@ static void __fastcall h_CHostState__State_GameShutdown(CHostState* self)
+ 		g_pServerPresence->DestroyPresence();
+ 
+ 	o_pCHostState__State_GameShutdown(self);
++	if (g_pServerAuthentication)
++		g_pServerAuthentication->m_bStartingLocalSPGame = false;
+ 
+ 	if (EastStarGameServer())
+ 		g_pServerPresence->DestroyPresence();
+diff --git a/launcher/primedev/server/auth/serverauthentication.cpp b/launcher/primedev/server/auth/serverauthentication.cpp
+index 0275571..95c323e 100644
+--- a/launcher/primedev/server/auth/serverauthentication.cpp
++++ b/launcher/primedev/server/auth/serverauthentication.cpp
+@@ -205,6 +205,15 @@ void ServerAuthenticationManager::AuthenticatePlayer(CBaseClient* pPlayer, uint6
+ 	// copy uuid
+ 	strcpy(pPlayer->m_UID, sUid.c_str());
+ 
++	// Local campaign sign-on has no multiplayer ticket. Keep the engine's save buffer intact.
++	if (m_bStartingLocalSPGame && !IsDedicatedServer() && !pPlayer->m_bFakePlayer &&
++		g_pLocalPlayerUserID && sUid == g_pLocalPlayerUserID)
++	{
++		pPlayer->m_iPersistenceReady = ePersistenceReady::READY;
++		spdlog::info("[EastStar campaign] Local player persistence ready");
++		return;
++	}
++
+ 	if (pPlayer->m_bFakePlayer)
+ 	{
+ 		pPlayer->m_iPersistenceReady = ePersistenceReady::READY_INSECURE;
+@@ -475,6 +484,8 @@ static void h_CBaseClient__ActivatePlayer(CBaseClient* self)
+ 	g_pServerPresence->SetPlayerCount((int)g_pServerAuthentication->m_PlayerAuthenticationData.size());
+ 
+ 	o_pCBaseClient__ActivatePlayer(self);
++	if (g_pServerAuthentication->m_bStartingLocalSPGame && !IsDedicatedServer() && !self->m_bFakePlayer)
++		spdlog::info("[EastStar campaign] Player activated");
+ }
+ 
+ static void (*o_pCBaseClient__Disconnect)(CBaseClient* self, uint32_t unknownButAlways1, const char* pReason, ...) = nullptr;

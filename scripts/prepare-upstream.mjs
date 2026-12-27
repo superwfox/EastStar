@@ -63,7 +63,8 @@ for (const filename of ['northstar-v1.31.16.patch', 'northstar-menu-v1.31.16.pat
   'northstar-balance.patch', 'northstar-team-switch.patch', 'northstar-lobby-connection.patch',
   'northstar-heartbeat.patch', 'northstar-window-icon.patch', 'northstar-handling.patch',
   'northstar-match-setup.patch', 'northstar-menu-auth-retry.patch', 'northstar-websocket.patch',
-  'northstar-version.patch', 'northstar-map-pool.patch', 'northstar-join-retry.patch', 'northstar-commendations.patch', 'northstar-friends.patch', 'northstar-mod-warning.patch', 'northstar-chat-mute-guard.patch']) {
+  'northstar-version.patch', 'northstar-map-pool.patch', 'northstar-join-retry.patch', 'northstar-commendations.patch', 'northstar-friends.patch', 'northstar-mod-warning.patch', 'northstar-chat-mute-guard.patch',
+  'northstar-campaign.patch', 'northstar-campaign-scripts.patch']) {
   // Upstream includes CRLF files whose patch context must retain the carriage returns.
   git(target, '-c', 'core.whitespace=cr-at-eol', 'apply', join(root, 'native', filename));
 }

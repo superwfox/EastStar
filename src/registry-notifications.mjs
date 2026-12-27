@@ -72,6 +72,7 @@ async function deliverRegistryIssue(env, id) {
     }
     const current = await query(env.DB, 'SELECT status FROM server_applications WHERE id = ?', applicationId).first();
     status = current?.status ?? 'withdrawn';
+    if (job.issue_number && status === 'pending') await request(`/${issueNumber}`, 'PATCH', { state: 'open' });
     if (issueNumber && status !== 'pending') await request(`/${issueNumber}`, 'PATCH', { state: 'closed' });
   } catch {
     status = null;
